@@ -4,6 +4,8 @@
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-12-03",
   "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
@@ -14,8 +16,7 @@
     {
       "binding": "DB",
       "database_name": "habit-tracker",
-      // Local placeholder. Replace with the provisioned database ID before deploying.
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_id": "8ad3a94b-0500-4c8c-8706-7236f0b66cd6"
     }
   ],
   "ai": { "binding": "AI" }
