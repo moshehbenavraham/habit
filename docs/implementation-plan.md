@@ -74,6 +74,15 @@ Weekday masks are versioned with goals. Weekly targets use cumulative progress w
 
 ## 7. Deploy, prove the live flow, and recover safely
 
+### Manual pilot
+
+- Worker version `cfb0c60d-f2ea-4de4-b823-a4fdd4d514d2` is live at [habit-tracker.max-db1.workers.dev](https://habit-tracker.max-db1.workers.dev). It uses the D1 database `habit-tracker` in region EEUR with migrations `0001` and `0002`. Git tag `v0.1.0-pilot.1` tracks the deployed source and configuration. The account dashboard reports $0 Workers Free.
+- The real bot webhook processed the owner's private `/start`. Telegram reported zero pending updates and no webhook errors and confirmed the owner-specific Tracker menu. The hosted assets returned 200, both unsigned routes returned 401, and a locally signed request reached the live D1 owner record. A real Telegram client walkthrough is still required. Cron and AI processing are disabled in this pilot.
+- Use the root checkout's private `.env` for the Cloudflare CLI. It holds the confirmed owner ID and the webhook secret generated for this deployment. Run `npm run build`, then `node --env-file=/path/to/root/.env node_modules/wrangler/bin/wrangler.js d1 migrations apply DB --remote` after reviewing the pending migrations. Run `node --env-file=/path/to/root/.env node_modules/wrangler/bin/wrangler.js deploy --no-autoconfig` to publish a subsequent tested version. The first deployment uploaded exactly the three Telegram values via Wrangler's JSON `--secrets-file` option. Subsequent deployments retain the Worker secrets.
+- Compare the Git tag and Cloudflare version when checking behavior or rehearsing rollback. Keep the bot menu and webhook on the deployed Worker hostname.
+
+### Release acceptance
+
 1. **Local release candidate.** Run type checks, Worker/domain tests with local D1, frontend build, and a browser walkthrough at phone and desktop widths. Exercise Telegram and AI failure paths with test doubles. Inspect built assets and generated configuration for leaked credentials.
 2. **Provision on Free.** Confirm the intended Cloudflare account and free plan. Create the project’s D1 database with `npx wrangler d1 create habit-tracker` and record its returned ID in Wrangler configuration. Apply and inspect migrations locally with `npx wrangler d1 migrations apply DB --local`. Review the target database before applying `--remote`. Bind D1 as `DB`, Workers AI as `AI`, and deploy the Worker and static assets with the tested Wrangler version. Configure the owner ID and Worker secrets before connecting real Telegram traffic. Keep scheduled delivery disabled until the authenticated paths work. [Wrangler D1 commands](https://developers.cloudflare.com/workers/wrangler/commands/d1/) · [Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
 3. **Connect Telegram.** Inspect `getWebhookInfo` before replacing a webhook. Register the HTTPS Worker endpoint via `setWebhook`, including the secret and only the update types implemented. Preserve queued updates during a normal rollout. Set the bot’s Mini App/menu URL to the deployed frontend. Confirm webhook health and complete the owner’s private `/start`.
