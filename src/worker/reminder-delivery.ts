@@ -12,7 +12,7 @@ import type { Env } from "./index.ts";
 const MINUTE = 60_000;
 const HABIT_WINDOW = 15 * MINUTE;
 const RECAP_WINDOW = 60 * MINUTE;
-const MAX_DUE_PER_TICK = 2;
+const MAX_DUE_PER_TICK = 1;
 
 interface Attempt {
   schedule_id: string;
@@ -26,24 +26,23 @@ interface Attempt {
   habit_id: string | null;
 }
 
-export async function claimReminders(db: D1Database, owner: Owner, now: number) {
-  const { results } = await db.prepare(`
+export async function claimReminders(db: D1Database, owner: Owner, now: number, ready?: Schedule | null) {
+  const schedule = ready === undefined ? await db.prepare(`
     SELECT id, kind, habit_id, minute, weekdays, timezone, revision, enabled,
       next_due_at, next_due_on, ready_at, snoozed_until
     FROM schedules WHERE owner_id = ? AND enabled = 1 AND canceled = 0 AND ready_at <= ?
-    ORDER BY ready_at LIMIT ?
-  `).bind(owner.id, now, MAX_DUE_PER_TICK).all<Schedule>();
+    ORDER BY ready_at LIMIT 1
+  `).bind(owner.id, now).first<Schedule>() : ready;
+  if (!schedule) return;
 
-  const occurrences = new Map<string, ReturnType<typeof nextOccurrence>>();
-  await Promise.all(results.map(async (schedule) => {
-    const clock = `${schedule.timezone}/${schedule.minute}/${schedule.weekdays}`;
-    const next = occurrences.get(clock) ?? nextOccurrence(schedule, now);
-    occurrences.set(clock, next);
-    const { id, kind, next_due_at: dueAt, next_due_on: dueOn, revision } = schedule;
-    const period = kind === "weekly" ? addDays(weekStart(dueOn, owner.week_starts_on), -7) : dueOn;
-    const key = kind === "weekly" ? period : `${period}/${schedule.minute}`;
-    const deadline = schedule.ready_at + (kind === "habit" ? HABIT_WINDOW : RECAP_WINDOW);
-    await db.batch([
+  const { id, kind, next_due_at: dueAt, next_due_on: dueOn, revision } = schedule;
+  const catchUp = kind === "habit" ? HABIT_WINDOW : RECAP_WINDOW;
+  const deadline = schedule.ready_at + catchUp;
+  const after = now > deadline ? Math.max(dueAt, now - catchUp - 1) : now;
+  const next = nextOccurrence(schedule, after, after - dueAt <= catchUp ? dueOn : undefined);
+  const period = kind === "weekly" ? addDays(weekStart(dueOn, owner.week_starts_on), -7) : dueOn;
+  const key = kind === "weekly" ? period : `${period}/${schedule.minute}`;
+  await db.batch([
       db.prepare(`
         INSERT INTO reminder_deliveries (
           owner_id, schedule_id, occurrence_key, schedule_revision, due_on, deadline, ready_at, state
@@ -63,8 +62,7 @@ export async function claimReminders(db: D1Database, owner: Owner, now: number) 
         WHERE owner_id = ? AND id = ? AND revision = ? AND next_due_at = ? AND enabled = 1 AND canceled = 0
           AND EXISTS (SELECT 1 FROM reminder_deliveries WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ?)
       `).bind(next.at, next.date, owner.id, id, revision, dueAt, owner.id, id, key),
-    ]);
-  }));
+  ]);
 }
 
 const BEGIN_SEND = `
@@ -142,9 +140,9 @@ function finishAttempt(
 ) {
   return db.prepare(`
     UPDATE reminder_deliveries SET state = ?, telegram_message_id = ?, ready_at = ?
-    WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ? AND state = ? AND schedule_revision = ?
+    WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ? AND state = ? AND schedule_revision = ? AND ready_at = ?
   `).bind(state, messageId, retryAt, ownerId, attempt.schedule_id, attempt.occurrence_key, attempt.state,
-    attempt.schedule_revision).run();
+    attempt.schedule_revision, attempt.ready_at).run();
 }
 
 async function sendAttempt(
@@ -182,7 +180,7 @@ async function sendAttempt(
     await finishAttempt(db, owner.id, attempt, "suppressed");
     return;
   }
-  const claimed = { ...attempt, state: "sending" as const };
+  const claimed = { ...attempt, state: "sending" as const, ready_at: now + MINUTE };
 
   let receipt: DeliveryResult;
   try {
@@ -219,18 +217,26 @@ export async function deliverReminders(env: Env, owner: Owner, now: number, deli
 }
 
 export async function runReminders(env: Env, now: number, deliver = sendTelegram) {
-  if (!env.TELEGRAM_OWNER_ID || env.REMINDER_DELIVERY_PAUSED === "true") return;
+  if (!env.TELEGRAM_OWNER_ID || env.REMINDER_DELIVERY_PAUSED === "true") return false;
   const owner = await env.DB.prepare(`
-    SELECT o.* FROM owners o
+    SELECT o.*, CASE WHEN s.id IS NOT NULL THEN json_object(
+      'id', s.id, 'kind', s.kind, 'habit_id', s.habit_id, 'minute', s.minute, 'weekdays', s.weekdays,
+      'timezone', s.timezone, 'revision', s.revision, 'enabled', s.enabled, 'next_due_at', s.next_due_at,
+      'next_due_on', s.next_due_on, 'ready_at', s.ready_at, 'snoozed_until', s.snoozed_until
+    ) END AS due_schedule
+    FROM owners o
+    LEFT JOIN schedules s ON s.owner_id = o.id AND s.id = (
+      SELECT id FROM schedules WHERE owner_id = o.id AND enabled = 1 AND canceled = 0 AND ready_at <= ?
+      ORDER BY ready_at LIMIT 1
+    )
     WHERE o.id = ? AND o.timezone IS NOT NULL AND o.chat_id IS NOT NULL AND o.delivery_enabled = 1
-      AND (EXISTS (
-        SELECT 1 FROM schedules WHERE owner_id = o.id AND enabled = 1 AND canceled = 0 AND ready_at <= ?
-      ) OR EXISTS (
+      AND (s.id IS NOT NULL OR EXISTS (
         SELECT 1 FROM reminder_deliveries WHERE owner_id = o.id
           AND state IN ('claimed', 'retry', 'sending') AND ready_at <= ?
       ))
-  `).bind(env.TELEGRAM_OWNER_ID, now, now).first<Owner>();
-  if (!owner) return;
-  await claimReminders(env.DB, owner, now);
+  `).bind(now, env.TELEGRAM_OWNER_ID, now).first<Owner & { due_schedule: string | null }>();
+  if (!owner) return false;
+  await claimReminders(env.DB, owner, now, owner.due_schedule ? JSON.parse(owner.due_schedule) as Schedule : null);
   await deliverReminders(env, owner, now, deliver);
+  return true;
 }

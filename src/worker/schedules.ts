@@ -4,14 +4,18 @@ import { nextOccurrence } from "../domain/scheduling.ts";
 import type { Schedule } from "../domain/scheduling.ts";
 import { InputError, readOwner } from "./data.ts";
 
-const MAX_SCHEDULES = 20;
+// A minute tick handles one occurrence, so a full batch fits inside the 15-minute catch-up window.
+const MAX_SCHEDULES = 12;
 const SNOOZE_MS = 15 * 60_000;
 
 export function readSchedules(db: D1Database, ownerId: string) {
   return db.prepare(`
-    SELECT id, habit_id, kind, minute, weekdays, timezone, enabled, revision,
-      next_due_at, next_due_on, ready_at, snoozed_until
-    FROM schedules WHERE owner_id = ? AND canceled = 0 ORDER BY enabled DESC, ready_at
+    SELECT s.id, s.habit_id, s.kind, s.minute, s.weekdays, s.timezone, s.enabled, s.revision,
+      s.next_due_at, s.next_due_on, min(s.ready_at, coalesce(d.ready_at, s.ready_at)) AS ready_at,
+      CASE WHEN s.snoozed_until >= s.next_due_at OR d.ready_at IS NOT NULL THEN s.snoozed_until END AS snoozed_until
+    FROM schedules s LEFT JOIN reminder_deliveries d ON d.owner_id = s.owner_id AND d.schedule_id = s.id
+      AND d.schedule_revision = s.revision AND s.snoozed_until = d.ready_at AND d.state IN ('claimed', 'retry')
+    WHERE s.owner_id = ? AND s.canceled = 0 ORDER BY s.enabled DESC, ready_at
   `).bind(ownerId).all<Schedule>().then(({ results }) => results);
 }
 
@@ -73,15 +77,30 @@ export async function controlSchedule(
   const next = action === "resume"
     ? nextOccurrence(schedule, now)
     : { at: schedule.next_due_at, date: schedule.next_due_on };
-  const snoozed = action === "snooze" ? Math.max(schedule.ready_at, now) + SNOOZE_MS : null;
+  const pending = action === "snooze" ? await db.prepare(`
+    SELECT occurrence_key, ready_at FROM reminder_deliveries
+    WHERE owner_id = ? AND schedule_id = ? AND schedule_revision = ? AND state IN ('claimed', 'retry') AND deadline >= ?
+    ORDER BY ready_at LIMIT 1
+  `).bind(owner.id, id, revision, now).first<{ occurrence_key: string; ready_at: number }>() : null;
+  const snoozed = action === "snooze" ? Math.max(pending?.ready_at ?? schedule.ready_at, now) + SNOOZE_MS : null;
+  const pendingKey = pending?.occurrence_key ?? null;
   const [result] = await db.batch([
     db.prepare(`
       UPDATE schedules SET enabled = ?, canceled = ?, snoozed_until = ?, next_due_at = ?, next_due_on = ?,
         revision = revision + 1
       WHERE owner_id = ? AND id = ? AND revision = ? AND canceled = 0
+        AND (? IS NULL OR EXISTS (
+          SELECT 1 FROM reminder_deliveries WHERE owner_id = ? AND schedule_id = ?
+            AND occurrence_key = ? AND schedule_revision = ? AND state IN ('claimed', 'retry') AND ready_at = ?
+        ))
     `).bind(Number(action === "resume" || action === "snooze"), Number(action === "cancel"), snoozed,
-      next.at, next.date, owner.id, id, revision),
+      next.at, next.date, owner.id, id, revision, pendingKey, owner.id, id, pendingKey, revision, pending?.ready_at ?? null),
     db.prepare("UPDATE owners SET schedule_revision = schedule_revision + 1 WHERE id = ? AND changes() = 1").bind(owner.id),
+    ...(pending && snoozed !== null ? [db.prepare(`
+      UPDATE reminder_deliveries SET schedule_revision = schedule_revision + 1, ready_at = ?, deadline = ?
+      WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ? AND schedule_revision = ? AND changes() = 1
+    `).bind(snoozed, snoozed + (schedule.kind === "habit" ? SNOOZE_MS : 4 * SNOOZE_MS),
+      owner.id, id, pendingKey, revision)] : []),
   ]);
   if (result.meta.changes !== 1) throw new InputError(STALE);
 }

@@ -69,6 +69,7 @@ test("early and concurrent ticks deliver once and reread a completed habit after
   const event = validateLog(habits, { habitId: read, quantity: 20, date: today, occurredAt: due, timezone }, today);
   await writeSubmission(fx.db, ownerId, "telegram", "complete-before-send", [event], due);
   await Promise.all([fx.tick(due), fx.tick(due)]);
+  await fx.tick(due + minute);
   assert.equal(fx.deliveries.length, 1);
   assert.match(fx.deliveries[0], /Walk/);
   assert.deepEqual(await fx.status(first), { state: "sent", telegram_message_id: 123, attempt_at: due });
@@ -144,4 +145,31 @@ test("preferences reschedule local time atomically and the weekly recap has a st
   await fx.tick(after.ready_at);
   assert.match(fx.deliveries[0], /Week of 2026-11-30/);
   assert.equal((await fx.status(schedule))?.state, "sent");
+});
+
+test("snoozing a queued delivery defers that occurrence rather than tomorrow's", async (t) => {
+  const fx = await setup(t);
+  const id = await fx.create(await fx.habit("Walk"));
+  await claimReminders(fx.db, await fx.owner(), due);
+  assert.equal((await fx.status(id))?.state, "claimed");
+  await fx.control(id, "snooze", due + minute);
+  assert.equal((await fx.schedule(id)).ready_at, due + 16 * minute);
+  await fx.tick(due + 15 * minute);
+  assert.equal(fx.deliveries.length, 0);
+  await fx.tick(due + 16 * minute);
+  assert.equal((await fx.status(id))?.state, "sent");
+  assert.equal((await fx.schedule(id)).snoozed_until, null);
+  assert.equal((await fx.schedule(id)).next_due_on, "2026-12-08");
+});
+
+test("an older missed occurrence preserves today's catch-up slot", async (t) => {
+  const fx = await setup(t);
+  const id = await fx.create(await fx.habit("Walk"));
+  const tomorrow = due + 24 * 60 * minute;
+  await fx.tick(tomorrow + 2 * minute);
+  assert.equal((await fx.status(id))?.state, "expired");
+  assert.equal((await fx.schedule(id)).ready_at, tomorrow);
+  await fx.tick(tomorrow + 3 * minute);
+  assert.equal((await fx.status(id))?.state, "sent");
+  assert.equal(fx.deliveries.length, 1);
 });

@@ -193,7 +193,7 @@ export async function recoverLanguage(env: Env, now: number) {
     `).bind(ownerId, now),
     env.DB.prepare(`
       SELECT update_id FROM language_jobs WHERE owner_id = ? AND state IN ('pending', 'working', 'accepted')
-        AND available_at <= ? ORDER BY available_at LIMIT 2
+        AND available_at <= ? ORDER BY available_at LIMIT 1
     `).bind(ownerId, now),
   ]);
   if (expired.meta.changes) console.log("language_receipts_expired", expired.meta.changes);

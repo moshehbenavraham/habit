@@ -56,8 +56,8 @@ export function wallMinute(date: string, minute: number, timezone: string): numb
   return high * MINUTE_MS;
 }
 
-export function nextOccurrence(rule: ScheduleRule, after: number) {
-  const start = localDate(after, rule.timezone);
+export function nextOccurrence(rule: ScheduleRule, after: number, startingOn?: string) {
+  const start = startingOn ?? localDate(after, rule.timezone);
   for (let offset = 0; offset <= 7; offset++) {
     const date = addDays(start, offset);
     if (!(rule.weekdays & (1 << weekday(date)))) continue;

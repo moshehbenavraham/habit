@@ -83,3 +83,13 @@ test("Telegram and Mini App share entries, preserve ownership, and deduplicate r
   assert.equal((await web("logs/" + correction.id, "PUT", { quantity: 4, date: first.today })).status, 200);
   assert.match((await (await bot("/today", 7)).json() as { text: string }).text, /Walk · 16\/20/);
 });
+
+test("maintenance pauses intake and scheduled work while serving the Mini App", async () => {
+  const env = { ...shell, MAINTENANCE_MODE: "true", TELEGRAM_OWNER_ID: ownerId };
+  for (const path of ["/api/dashboard", "/telegram/webhook"]) {
+    const response = await worker.fetch(new Request("https://habit.test" + path), env);
+    assert.equal(response.status, 503);
+  }
+  assert.equal(await (await worker.fetch(new Request("https://habit.test"), env)).text(), "Mini App");
+  await worker.scheduled({ cron: "* * * * *", scheduledTime: Date.now(), noRetry() {} }, env);
+});

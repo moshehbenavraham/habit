@@ -36,6 +36,6 @@ export default {
   async scheduled(_event: ScheduledController, env: Env) {
     if (env.MAINTENANCE_MODE === "true") return;
     const now = Date.now();
-    await Promise.all([recoverLanguage(env, now), runReminders(env, now)]);
+    if (!await runReminders(env, now)) await recoverLanguage(env, now);
   },
 } satisfies ExportedHandler<Env>;
