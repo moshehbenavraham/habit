@@ -2,6 +2,8 @@ import { isLocalDate, isTimezone } from "../domain/calendar.ts";
 import { activeOn } from "../domain/habits.ts";
 import type { Goal, Habit, HabitLog, Owner, TrackerData } from "../domain/habits.ts";
 
+const MAX_QUANTITY = 1_000_000;
+
 export class InputError extends Error {}
 
 export interface HabitInput {
@@ -39,7 +41,7 @@ function label(value: unknown, name: string, max: number): string {
 
 export function quantityMilli(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) ||
-    value < 0.001 || value > 1_000_000 || value !== Number(value.toFixed(3))) {
+    value < 0.001 || value > MAX_QUANTITY || value !== Number(value.toFixed(3))) {
     throw new InputError("Enter a positive quantity up to 1,000,000 with at most three decimal places.");
   }
   return Math.round(value * 1000);
@@ -159,8 +161,15 @@ export async function writeSubmission(
   db: D1Database, ownerId: string, source: "telegram" | "dashboard", sourceKey: string,
   events: LogEvent[], now: number,
 ): Promise<boolean> {
-  const id = crypto.randomUUID();
   if (events.length < 1 || events.length > 8) throw new InputError("Log one to eight events at a time.");
+  for (const event of events) {
+    if (!isLocalDate(event.date) || !isTimezone(event.timezone) ||
+      !Number.isInteger(event.quantityMilli) || event.quantityMilli < 1 || event.quantityMilli > MAX_QUANTITY * 1000 ||
+      (event.occurredAt !== null && !Number.isSafeInteger(event.occurredAt))) {
+      throw new InputError("Invalid check-in event.");
+    }
+  }
+  const id = crypto.randomUUID();
   const interpretation = JSON.stringify(events);
   const results = await db.batch([
     db.prepare(`
@@ -188,21 +197,22 @@ export async function writeSubmission(
 export async function correctLog(
   db: D1Database, ownerId: string, id: string, quantity: unknown, date: unknown, today: string,
 ) {
-  const log = await db.prepare(`
-    SELECT l.habit_id, h.active_from, h.archived_on
-    FROM habit_logs l JOIN habits h ON l.owner_id = h.owner_id AND l.habit_id = h.id
-    WHERE l.owner_id = ? AND l.id = ?
-  `).bind(ownerId, id).first<Pick<Habit, "active_from" | "archived_on"> & { habit_id: string }>();
-  if (!log) throw new InputError("This entry is unavailable.");
-  if (!isLocalDate(date) || date > today || date < log.active_from || (log.archived_on && date > log.archived_on)) {
-    throw new InputError("Choose a date when the habit was active, up to today.");
-  }
-  await db.prepare(`
+  const dateError = "Choose a date when the habit was active, up to today.";
+  if (!isLocalDate(date) || date > today) throw new InputError(dateError);
+  const result = await db.prepare(`
     UPDATE habit_logs
     SET quantity_milli = ?, occurred_at = CASE WHEN credited_on = ? THEN occurred_at ELSE NULL END,
       credited_on = ?
     WHERE owner_id = ? AND id = ?
-  `).bind(quantityMilli(quantity), date, date, ownerId, id).run();
+      AND (credited_on = ? OR EXISTS (
+        SELECT 1 FROM habits h WHERE h.owner_id = habit_logs.owner_id AND h.id = habit_logs.habit_id
+          AND h.active_from <= ? AND (h.archived_on IS NULL OR h.archived_on > ?)
+      ))
+  `).bind(quantityMilli(quantity), date, date, ownerId, id, date, date, date).run();
+  if (result.meta.changes === 0) {
+    const log = await db.prepare("SELECT 1 FROM habit_logs WHERE owner_id = ? AND id = ?").bind(ownerId, id).first();
+    throw new InputError(log ? dateError : "This entry is unavailable.");
+  }
 }
 
 export async function removeLog(db: D1Database, ownerId: string, id: string) {
