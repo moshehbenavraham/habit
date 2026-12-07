@@ -2,20 +2,25 @@ import { isTimezone } from "../domain/calendar.ts";
 import type { Owner } from "../domain/habits.ts";
 import { nextOccurrence } from "../domain/scheduling.ts";
 import type { Schedule } from "../domain/scheduling.ts";
-import { InputError, readOwner } from "./data.ts";
+import { AFTER_DELETION, InputError, isAfterDeletion, readOwner } from "./data.ts";
 
-// A minute tick handles one occurrence, so a full batch fits inside the 15-minute catch-up window.
-const MAX_SCHEDULES = 12;
+// Keep new configurations within the normal one-per-minute delivery budget.
+export const MAX_SCHEDULES = 12;
 const SNOOZE_MS = 15 * 60_000;
 
 export function readSchedules(db: D1Database, ownerId: string) {
   return db.prepare(`
-    SELECT s.id, s.habit_id, s.kind, s.minute, s.weekdays, s.timezone, s.enabled, s.revision,
-      s.next_due_at, s.next_due_on, min(s.ready_at, coalesce(d.ready_at, s.ready_at)) AS ready_at,
-      CASE WHEN s.snoozed_until >= s.next_due_at OR d.ready_at IS NOT NULL THEN s.snoozed_until END AS snoozed_until
-    FROM schedules s LEFT JOIN reminder_deliveries d ON d.owner_id = s.owner_id AND d.schedule_id = s.id
-      AND d.schedule_revision = s.revision AND s.snoozed_until = d.ready_at AND d.state IN ('claimed', 'retry')
-    WHERE s.owner_id = ? AND s.canceled = 0 ORDER BY s.enabled DESC, ready_at
+    WITH visible AS (
+      SELECT s.*, EXISTS (
+        SELECT 1 FROM reminder_deliveries d WHERE d.owner_id = s.owner_id AND d.schedule_id = s.id
+          AND d.schedule_revision = s.revision AND d.ready_at = s.snoozed_until AND d.state IN ('claimed', 'retry')
+      ) AS pending_snooze
+      FROM schedules s WHERE s.owner_id = ? AND s.canceled = 0
+    )
+    SELECT id, habit_id, kind, minute, weekdays, timezone, enabled, revision, next_due_at, next_due_on,
+      CASE WHEN pending_snooze THEN snoozed_until ELSE ready_at END AS ready_at,
+      CASE WHEN pending_snooze OR snoozed_until >= next_due_at THEN snoozed_until END AS snoozed_until
+    FROM visible ORDER BY enabled DESC, ready_at
   `).bind(ownerId).all<Schedule>().then(({ results }) => results);
 }
 
@@ -83,53 +88,81 @@ export async function controlSchedule(
     ORDER BY ready_at LIMIT 1
   `).bind(owner.id, id, revision, now).first<{ occurrence_key: string; ready_at: number }>() : null;
   const snoozed = action === "snooze" ? Math.max(pending?.ready_at ?? schedule.ready_at, now) + SNOOZE_MS : null;
-  const pendingKey = pending?.occurrence_key ?? null;
   const [result] = await db.batch([
     db.prepare(`
-      UPDATE schedules SET enabled = ?, canceled = ?, snoozed_until = ?, next_due_at = ?, next_due_on = ?,
+      UPDATE schedules SET enabled = ?, canceled = ?, snoozed_until = ?,
+        next_due_at = CASE WHEN ? THEN ? ELSE next_due_at END,
+        next_due_on = CASE WHEN ? THEN ? ELSE next_due_on END,
         revision = revision + 1
       WHERE owner_id = ? AND id = ? AND revision = ? AND canceled = 0
+        AND (? = 0 OR (next_due_at = ? AND NOT EXISTS (
+          SELECT 1 FROM reminder_deliveries WHERE owner_id = schedules.owner_id AND schedule_id = schedules.id
+            AND schedule_revision = schedules.revision AND state = 'sending'
+        )))
         AND (? IS NULL OR EXISTS (
-          SELECT 1 FROM reminder_deliveries WHERE owner_id = ? AND schedule_id = ?
-            AND occurrence_key = ? AND schedule_revision = ? AND state IN ('claimed', 'retry') AND ready_at = ?
+          SELECT 1 FROM reminder_deliveries WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ?
+            AND schedule_revision = ? AND state IN ('claimed', 'retry') AND ready_at = ?
         ))
     `).bind(Number(action === "resume" || action === "snooze"), Number(action === "cancel"), snoozed,
-      next.at, next.date, owner.id, id, revision, pendingKey, owner.id, id, pendingKey, revision, pending?.ready_at ?? null),
+      Number(action === "resume"), next.at, Number(action === "resume"), next.date, owner.id, id, revision,
+      Number(action === "snooze"), schedule.next_due_at, pending?.occurrence_key ?? null, owner.id, id,
+      pending?.occurrence_key ?? null, revision, pending?.ready_at ?? null),
     db.prepare("UPDATE owners SET schedule_revision = schedule_revision + 1 WHERE id = ? AND changes() = 1").bind(owner.id),
     ...(pending && snoozed !== null ? [db.prepare(`
       UPDATE reminder_deliveries SET schedule_revision = schedule_revision + 1, ready_at = ?, deadline = ?
       WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ? AND schedule_revision = ? AND changes() = 1
     `).bind(snoozed, snoozed + (schedule.kind === "habit" ? SNOOZE_MS : 4 * SNOOZE_MS),
-      owner.id, id, pendingKey, revision)] : []),
+      owner.id, id, pending.occurrence_key, revision)] : []),
   ]);
   if (result.meta.changes !== 1) throw new InputError(STALE);
 }
 
 export async function saveClockPreferences(
   db: D1Database, ownerId: string, timezone: unknown, startsOn: unknown, now: number,
+  telegramUpdate?: { id: number; sentAt: number },
 ) {
   if (!isTimezone(timezone)) throw new InputError("Enter an IANA timezone such as Asia/Jerusalem.");
-  if (startsOn !== 0 && startsOn !== 1) throw new InputError("Choose Sunday or Monday.");
+  if (telegramUpdate === undefined && startsOn !== 0 && startsOn !== 1) {
+    throw new InputError("Choose Sunday or Monday.");
+  }
   const owner = await readOwner(db, ownerId);
   if (!owner) throw new InputError("Start the bot to set preferences.");
-  if (owner.timezone === timezone && owner.week_starts_on === startsOn) return;
+  const weekStart = telegramUpdate === undefined ? startsOn : owner.week_starts_on;
+  const changed = owner.timezone !== timezone || owner.week_starts_on !== weekStart;
+  if (!changed && telegramUpdate === undefined) return true;
 
-  const schedules = await readSchedules(db, ownerId);
+  const sourceKey = telegramUpdate ? `timezone:${telegramUpdate.id}` : null;
+  const receiptId = sourceKey ? crypto.randomUUID() : null;
+  const schedules = changed ? await readSchedules(db, ownerId) : [];
   const upcoming = schedules.map((schedule) => {
     const next = nextOccurrence({ ...schedule, timezone }, now);
     return { id: schedule.id, at: next.at, date: next.date };
   });
-  const [changed] = await db.batch([
+  const statements = [
     db.prepare(`
       UPDATE owners SET timezone = ?, week_starts_on = ?, schedule_revision = schedule_revision + 1
-      WHERE id = ? AND schedule_revision = ?
-    `).bind(timezone, startsOn, ownerId, owner.schedule_revision),
+      WHERE id = ? AND schedule_revision = ? AND (timezone IS NOT ? OR week_starts_on <> ?)
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM submissions WHERE owner_id = owners.id AND id = ?))
+    `).bind(timezone, weekStart, ownerId, owner.schedule_revision, timezone, weekStart, receiptId, receiptId),
     db.prepare(`
       UPDATE schedules AS s SET timezone = ?, next_due_at = json_extract(event.value, '$.at'),
         next_due_on = json_extract(event.value, '$.date'), revision = revision + 1
       FROM json_each(?) AS event WHERE s.owner_id = ? AND s.id = json_extract(event.value, '$.id')
         AND changes() = 1
     `).bind(timezone, JSON.stringify(upcoming), ownerId),
-  ]);
-  if (changed.meta.changes !== 1) throw new InputError(STALE);
+  ];
+  if (telegramUpdate) {
+    statements.unshift(db.prepare(`
+      INSERT INTO submissions (id, owner_id, source, source_key, state, interpretation, created_at)
+      SELECT ?, id, 'telegram', ?, 'complete', '[]', ? FROM owners WHERE id = ? AND schedule_revision = ? AND ${AFTER_DELETION}
+      ON CONFLICT (owner_id, source, source_key) DO NOTHING
+    `).bind(receiptId, sourceKey, now, ownerId, owner.schedule_revision, telegramUpdate.sentAt));
+  }
+  const [result] = await db.batch(statements);
+  if (result.meta.changes === 1) return true;
+  if (telegramUpdate && !await isAfterDeletion(db, telegramUpdate.sentAt)) return false;
+  if (sourceKey && await db.prepare(`
+    SELECT 1 FROM submissions WHERE owner_id = ? AND source = 'telegram' AND source_key = ?
+  `).bind(ownerId, sourceKey).first()) return false;
+  throw new InputError(STALE);
 }

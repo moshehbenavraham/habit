@@ -1,4 +1,4 @@
-import { addDays, localDate } from "../domain/calendar.ts";
+import { addDays, isLocalDate, localDate } from "../domain/calendar.ts";
 import { activeOn } from "../domain/habits.ts";
 import type { Habit } from "../domain/habits.ts";
 import { InputError, validateLog } from "./data.ts";
@@ -52,31 +52,70 @@ const VALUES = new Map([
   ...TENS.map((word, index) => [word, (index + 2) * 10] as const),
   ["hundred", 100], ["thousand", 1000], ["million", 1_000_000],
 ] as const);
-const WORD_NUMBER = new RegExp(
-  `\\b(?:${[...VALUES.keys()].join("|")})(?:[ -](?:(?:and|point)[ -])?(?:${[...VALUES.keys()].join("|")}))*\\b`,
+const NUMBER_WORDS = [...VALUES.keys()].join("|");
+const WORD_AMOUNT = `\\b(?:${NUMBER_WORDS})(?:[ -](?:(?:and|point)[ -])?(?:${NUMBER_WORDS}))*\\b`;
+const WORD_NUMBER = new RegExp(WORD_AMOUNT, "gi");
+const FRACTION = new RegExp(
+  `(?<![\\d./-])(?:(?<wholeWords>${WORD_AMOUNT}) and |(?<wholeDigits>\\d+)(?: and | (?=\\d+ */)| *(?=[¼½¾])))?` +
+  `(?<part>\\d+ */ *\\d+(?![\\d./-])|[¼½¾]|\\b(?:(?:a|one|two|three|[1-3]) )?(?:half|halves|quarter|quarters)\\b)`,
   "gi",
 );
+const FRACTION_SYMBOLS = new Map([["¼", 0.25], ["½", 0.5], ["¾", 0.75]]);
 
-function hasAmount(evidence: string, quantity: unknown) {
-  if (typeof quantity !== "number") return false;
-  if ([...evidence.matchAll(/\d+(?:\.\d+)?/g)].some(([number]) => Number(number) === quantity)) return true;
-  return [...evidence.matchAll(WORD_NUMBER)].some(([written]) => {
-    const [whole, fraction] = written.toLowerCase().split(" point ");
-    let total = 0;
-    let group = 0;
-    for (const word of whole.split(/[ -]/)) {
-      const value = VALUES.get(word);
-      if (value === undefined) continue;
-      if (value === 100) group = (group || 1) * value;
-      else if (value >= 1000) {
-        total += (group || 1) * value;
-        group = 0;
-      } else group += value;
-    }
-    const decimals = fraction?.split(" ").map((word) => VALUES.get(word)).join("") ?? "";
-    if (fraction && !/^\d+$/.test(decimals)) return false;
-    return Number(`${total + group}.${decimals}`) === quantity;
-  });
+function wordAmount(written: string) {
+  const [whole, fraction] = written.toLowerCase().split(" point ");
+  let total = 0;
+  let group = 0;
+  for (const word of whole.split(/[ -]/)) {
+    const value = VALUES.get(word);
+    if (value === undefined) continue;
+    if (value === 100) group = (group || 1) * value;
+    else if (value >= 1000) {
+      total += (group || 1) * value;
+      group = 0;
+    } else group += value;
+  }
+  const digits = fraction?.split(" ").map((word) => VALUES.get(word)) ?? [];
+  if (!digits.every((digit) => digit !== undefined && digit <= 9)) return NaN;
+  return Number(`${total + group}.${digits.join("")}`);
+}
+
+function fractionAmount(part: string) {
+  const symbol = FRACTION_SYMBOLS.get(part);
+  if (symbol !== undefined) return symbol;
+  if (part.includes("/")) {
+    const [numerator, denominator] = part.split("/").map(Number);
+    return denominator > 0 ? numerator / denominator : NaN;
+  }
+  const words = part.toLowerCase().split(" ");
+  const denominator = words.at(-1)?.startsWith("quarter") ? 4 : 2;
+  const numerator = words.length === 1 || words[0] === "a" ? 1 : VALUES.get(words[0]) ?? Number(words[0]);
+  return numerator / denominator;
+}
+
+function statedAmounts(evidence: string) {
+  const text = evidence.replace(/\s+/g, " ");
+  const amounts: number[] = [];
+  const unsigned = (at: number) => !/\b(?:negative|minus)\s+$/i.test(text.slice(0, at));
+  let rest = "";
+  let end = 0;
+  for (const match of text.matchAll(FRACTION)) {
+    const { wholeWords, wholeDigits, part } = match.groups!;
+    const whole = wholeWords ? wordAmount(wholeWords) : Number(wholeDigits ?? 0);
+    const amount = whole + fractionAmount(part);
+    if (unsigned(match.index) && Number.isFinite(amount)) amounts.push(amount);
+    rest += text.slice(end, match.index) + " ".repeat(match[0].length);
+    end = match.index + match[0].length;
+  }
+  rest += text.slice(end);
+  for (const match of rest.matchAll(/(?<![\d.\/-])(?:\d+(?:\.\d+)?|\.\d+)(?![\d.\/-])/g)) {
+    if (unsigned(match.index)) amounts.push(Number(match[0]));
+  }
+  for (const match of rest.matchAll(WORD_NUMBER)) {
+    const amount = wordAmount(match[0]);
+    if (unsigned(match.index) && Number.isFinite(amount)) amounts.push(amount);
+  }
+  return amounts;
 }
 
 export function modelContent(response: unknown): string {
@@ -88,26 +127,32 @@ export function modelContent(response: unknown): string {
   }
   const neurons = record(result?.usage)?.neurons;
   if (typeof neurons === "number" && Number.isFinite(neurons)) console.log("ai_neurons", neurons);
-  return content.trim().replace(/^```(?:json)?\s*\n([\s\S]+)\n```$/i, "$1");
+  return content.trim().replace(/^```(?:json)?\s*([\s\S]+?)\s*```$/i, "$1");
 }
 
-export async function interpretLog(ai: Ai, input: ModelInput, habits: Habit[], now: number): Promise<Interpretation> {
+export async function interpretLog(
+  ai: Ai, input: ModelInput, habits: Habit[], now: number, signal?: AbortSignal,
+): Promise<Interpretation> {
   const originalDate = localDate(input.original_at, input.timezone);
   const today = localDate(now, input.timezone);
+  const yesterday = addDays(originalDate, -1);
+  const context = [input.text, input.answer].filter(Boolean).join(" ");
+  const statedDates = new Set(context.match(/\b\d{4}-\d{2}-\d{2}\b/g));
+  if (/\byesterday\b/i.test(context)) statedDates.add(yesterday);
   const relevant = habits.filter((habit) => habit.archived_on === null || habit.archived_on > addDays(originalDate, -30));
   if (!relevant.length) return { status: "clarify", question: "Create a habit in the Tracker before logging." };
   const response: unknown = await ai.run(TEXT_MODEL, {
     messages: [
       { role: "system", content: SYSTEM },
       { role: "user", content: JSON.stringify({
-        text: input.text, answer: input.answer, originalDate, yesterday: addDays(originalDate, -1),
+        text: input.text, answer: input.answer, originalDate, yesterday,
         habits: relevant.map(({ id, name, unit }) => ({ id, name, unit })),
       }) },
     ],
     temperature: 0,
     max_tokens: 800,
     response_format: { type: "json_object" },
-  });
+  }, { signal });
   const result = record(JSON.parse(modelContent(response)));
   if (!result || !Array.isArray(result.events) || result.events.length > 8) throw new Error("model_output");
   if (result.status === "none" && result.events.length === 0) return { status: "none" };
@@ -125,7 +170,8 @@ export async function interpretLog(ai: Ai, input: ModelInput, habits: Habit[], n
   for (const item of result.events) {
     const candidate = record(item);
     const habit = relevant.find(({ id }) => id === candidate?.habitId);
-    if (!candidate || !habit || typeof candidate.date !== "string" || !activeOn(habit, candidate.date)) {
+    if (!candidate || !habit || !isLocalDate(candidate.date) || !activeOn(habit, candidate.date) ||
+      (candidate.date !== originalDate && !statedDates.has(candidate.date))) {
       return { status: "clarify", question: "Which habit and date did you mean?" };
     }
     if (candidate.unit !== habit.unit || typeof candidate.evidence !== "string" ||
@@ -133,11 +179,13 @@ export async function interpretLog(ai: Ai, input: ModelInput, habits: Habit[], n
       return { status: "clarify", question: `What was the amount for ${habit.name} in ${habit.unit}?` };
     }
     const unit = habit.unit.toLowerCase();
-    const support = input.answer && result.events.length === 1
-      ? `${input.text} ${input.answer}`
-      : candidate.evidence;
+    const answer = result.events.length === 1 ? input.answer : null;
+    const support = answer ? context : candidate.evidence;
+    const answerAmounts = answer ? statedAmounts(answer) : [];
+    const quantities = answerAmounts.length ? answerAmounts : statedAmounts(support);
     if ((unit !== "check-ins" && !hasUnit(support, unit)) ||
-      ((unit !== "check-ins" || candidate.quantity !== 1) && !hasAmount(support, candidate.quantity))) {
+      ((unit !== "check-ins" || candidate.quantity !== 1) &&
+        (typeof candidate.quantity !== "number" || !quantities.includes(candidate.quantity)))) {
       return { status: "clarify", question: `What was the amount for ${habit.name} in ${habit.unit}?` };
     }
     try {

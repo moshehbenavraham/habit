@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { DeliveryResult } from "../src/worker/bot-api.ts";
-import { saveHabit, startOwner, trackerData } from "../src/worker/data.ts";
+import { saveHabit, startOwner, trackerData, writeSubmission } from "../src/worker/data.ts";
 import {
   answerLanguage, languageConsent, processLanguage, queueLanguage, recoverLanguage,
 } from "../src/worker/language-jobs.ts";
+import { interpretLog, modelContent } from "../src/worker/language-model.ts";
 import type { Env } from "../src/worker/index.ts";
 import { saveClockPreferences } from "../src/worker/schedules.ts";
 import { ownerId, testDatabase, token } from "./fixture.ts";
@@ -21,11 +22,13 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   const stretch = await saveHabit(db, ownerId, "2026-12-01", { ...spec, name: "Stretch", unit: "check-ins", target: 1 });
   const messages: string[] = [];
   let providerCalls = 0;
-  let limited = false;
+  let deliveryOverride: DeliveryResult | undefined;
   let model = () => ({ status: "none", events: [] as unknown[] });
   const env = {
     DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token,
-    AI: { run: async (_model: string, input: { messages: { content: string }[] }) => {
+    AI: { run: async (_model: string, input: { messages: { content: string }[] }, options?: { signal: AbortSignal }) => {
+      assert.ok(options?.signal instanceof AbortSignal);
+      assert.equal(options.signal.aborted, false);
       providerCalls++;
       const dateContext = JSON.parse(input.messages[1].content);
       assert.equal(dateContext.originalDate, "2026-12-07");
@@ -35,7 +38,9 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   } as unknown as Env;
   const deliver = async (_token: string, _chat: string, text: string): Promise<DeliveryResult> => {
     messages.push(text);
-    return limited ? { status: "limited", retryAfter: 30 } : { status: "sent", messageId: messages.length };
+    const result = deliveryOverride ?? { status: "sent", messageId: messages.length };
+    deliveryOverride = undefined;
+    return result;
   };
   const queue = (id: string, text: string) => queueLanguage(db, ownerId, id, text, timezone, now, now);
   const process = (id: string, time = now) => processLanguage(env, ownerId, id, time, deliver);
@@ -69,9 +74,9 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   await process("3");
   assert.equal((await row("3"))?.state, "clarify");
   assert.match(messages.at(-1)!, /amount for Walk.*\/clarify 3/s);
-  assert.equal(await answerLanguage(db, ownerId, "3", "4", "2 minutes", now), true);
-  assert.equal(await answerLanguage(db, ownerId, "3", "4", "2 minutes", now), false);
-  model = () => ({ status: "events", events: [event(walk, 2, "minutes", "2026-12-07", "2 minutes")] });
+  assert.equal(await answerLanguage(db, ownerId, "3", "4", "two minutes", now), true);
+  assert.equal(await answerLanguage(db, ownerId, "3", "4", "two minutes", now), false);
+  model = () => ({ status: "events", events: [event(walk, 2, "minutes", "2026-12-07", "two minutes")] });
   await process("3");
   assert.equal((await row("3"))?.answer, null);
   assert.equal((await trackerData(db, ownerId)).logs.length, 3);
@@ -111,17 +116,68 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   assert.equal((await row("8"))?.text, null);
   await process("8");
   assert.equal(providerCalls, beforeRecovery);
+  await assert.rejects(writeSubmission(db, ownerId, "telegram", "without-consent", [
+    { habitId: walk, quantityMilli: 1000, timezone, date: "2026-12-07", occurredAt: now },
+  ], now, true), /no longer authorized/);
 
-  limited = true;
   await languageConsent(db, ownerId, true);
-  model = () => ({ status: "events", events: [event(walk, 20, "minutes", "2026-12-07", "Walked two minutes")] });
-  await queue("10", "Walked two minutes");
+  model = () => ({ status: "clarify", events: [], question: "How many minutes?" });
+  deliveryOverride = { status: "limited", retryAfter: 90 };
+  await queue("10", "I walked");
   await process("10");
+  const expectedMessage = messages.at(-1);
   const retryAt = (await row("10"))!.available_at;
-  assert.ok(retryAt >= now + 30_000);
-  assert.equal((await row("10"))?.state, "pending");
-  limited = false;
-  await process("10", retryAt);
-  assert.equal((await row("10"))?.state, "clarify");
-  assert.equal((await trackerData(db, ownerId)).logs.length, 4);
+  assert.ok(retryAt >= now + 90_000 && retryAt < now + 100_000);
+  const callsBeforeRetry = providerCalls;
+  const deliveriesBeforeRetry = messages.length;
+  await recoverLanguage(env, retryAt - 1, deliver);
+  assert.equal(messages.length, deliveriesBeforeRetry);
+  await Promise.all([recoverLanguage(env, retryAt, deliver), recoverLanguage(env, retryAt, deliver)]);
+  assert.equal(messages.length, deliveriesBeforeRetry + 1);
+  assert.equal(messages.at(-1), expectedMessage);
+  assert.equal(providerCalls, callsBeforeRetry);
+  assert.equal((await row("10"))?.interpretation, null);
+
+  deliveryOverride = { status: "uncertain" };
+  await queue("11", "I walked again");
+  await process("11");
+  await recoverLanguage(env, retryAt, deliver);
+  assert.equal(messages.length, deliveriesBeforeRetry + 2);
+  assert.equal((await row("11"))?.interpretation, null);
+});
+
+test("model validation matches words and digits to the amount and rejects unstated backdates", async () => {
+  const habit = { id: "walk", name: "Walk", unit: "minutes", active_from: "2026-12-01", archived_on: null };
+  const candidate = { habitId: habit.id, quantity: 25.5, unit: habit.unit, date: "2026-12-07",
+    evidence: "walked twenty-five point five minutes" };
+  const interpret = (text: string, event: typeof candidate, answer: string | null = null) => interpretLog({
+    run: async () => ({
+      choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ status: "events", events: [event] }) } }],
+    }),
+  } as unknown as Ai, { text, answer, original_at: now, timezone }, [habit], now);
+
+  assert.equal((await interpret(candidate.evidence, candidate)).status, "events");
+  assert.equal((await interpret(candidate.evidence, { ...candidate, quantity: 15 })).status, "clarify");
+  assert.equal((await interpret("walked 20 minutes", { ...candidate, evidence: "walked 20 minutes", quantity: 30 })).status,
+    "clarify");
+  assert.equal((await interpret(candidate.evidence, { ...candidate, date: "2026-12-06" })).status, "clarify");
+  assert.equal((await interpret(candidate.evidence + " yesterday", { ...candidate, date: "2026-12-06" })).status, "events");
+  for (const [phrase, amount] of [
+    ["one and a half minutes", 1.5], [".5 minutes", 0.5], ["half a minute", 0.5],
+    ["one half minute", 0.5], ["one and a quarter minutes", 1.25], ["three quarters of a minute", 0.75],
+    ["1/2 minute", 0.5], ["1 1/2 minutes", 1.5], ["1 and a half minutes", 1.5], ["1½ minutes", 1.5],
+  ] as const) {
+    const evidence = `walked ${phrase}`;
+    const spoken = { ...candidate, quantity: amount, evidence };
+    assert.equal((await interpret(evidence, spoken)).status, "events", phrase);
+    assert.equal((await interpret(evidence, { ...spoken, quantity: 1 })).status, "clarify", phrase);
+  }
+  assert.equal((await interpret("I walked", { ...candidate, evidence: "a half minute", quantity: 0.5 },
+    "a half minute")).status, "events");
+  for (const phrase of ["walked -1/2 minute", "walked minus a half minute", "walked 1/0 minute"]) {
+    assert.equal((await interpret(phrase, { ...candidate, evidence: phrase, quantity: 0.5 })).status, "clarify");
+  }
+  assert.throws(() => modelContent({ choices: [] }), /model_output/);
+  assert.throws(() => modelContent({ choices: [{ finish_reason: "length", message: { content: "{}" } }] }), /model_output/);
+  assert.equal(modelContent({ choices: [{ finish_reason: "stop", message: { content: "```json {}```" } }] }), "{}");
 });

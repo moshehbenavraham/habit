@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { TestContext } from "node:test";
+import { localDate } from "../src/domain/calendar.ts";
 import { nextOccurrence, wallMinute } from "../src/domain/scheduling.ts";
 import type { DeliveryResult } from "../src/worker/bot-api.ts";
 import { readOwner, saveHabit, startOwner, validateLog, writeSubmission } from "../src/worker/data.ts";
+import worker from "../src/worker/index.ts";
+import { languageConsent, queueLanguage } from "../src/worker/language-jobs.ts";
 import type { Env } from "../src/worker/index.ts";
-import { claimReminders, deliverReminders, runReminders } from "../src/worker/reminder-delivery.ts";
+import { claimReminders, deliverReminders, runReminders, sendAttempt } from "../src/worker/reminder-delivery.ts";
 import { controlSchedule, readSchedules, saveClockPreferences, saveSchedule } from "../src/worker/schedules.ts";
 import { ownerId, testDatabase, token } from "./fixture.ts";
 
@@ -37,11 +40,17 @@ async function setup(t: TestContext) {
     SELECT state, telegram_message_id, attempt_at FROM reminder_deliveries
     WHERE owner_id = ? AND schedule_id = ? ORDER BY due_on DESC LIMIT 1
   `).bind(ownerId, id).first<{ state: string; telegram_message_id: number | null; attempt_at: number | null }>();
+  const retryTime = async (id: string) => {
+    const row = await db.prepare(`
+      SELECT ready_at FROM reminder_deliveries WHERE owner_id = ? AND schedule_id = ? AND state = 'retry'
+    `).bind(ownerId, id).first<{ ready_at: number }>();
+    return row!.ready_at;
+  };
   const tick = (at: number) => runReminders(env, at, deliver);
   const control = async (id: string, action: string, when: number) => controlSchedule(
     db, await owner(), id, action, (await schedule(id)).revision, when,
   );
-  return { db, owner, env, deliveries, deliver, habit, create, schedule, status, tick, control,
+  return { db, owner, env, deliveries, deliver, habit, create, schedule, status, retryTime, tick, control,
     result: (value: DeliveryResult) => { result = value; } };
 }
 
@@ -73,6 +82,7 @@ test("early and concurrent ticks deliver once and reread a completed habit after
   assert.equal(fx.deliveries.length, 1);
   assert.match(fx.deliveries[0], /Walk/);
   assert.deepEqual(await fx.status(first), { state: "sent", telegram_message_id: 123, attempt_at: due });
+  await fx.tick(due + minute);
   assert.equal((await fx.status(second))?.state, "suppressed");
   assert.equal((await fx.schedule(first)).next_due_on, "2026-12-08");
 });
@@ -113,10 +123,12 @@ test("missed slots expire, rate limits retry, and uncertain sends stay final", a
   fx.result({ status: "limited", retryAfter: 30 });
   await fx.tick(second + 2 * minute);
   assert.equal((await fx.status(schedule))?.state, "retry");
-  await fx.tick(second + 2 * minute + 29_000);
+  const retryAt = await fx.retryTime(schedule);
+  assert.ok(retryAt >= second + 2 * minute + 30_000);
+  await fx.tick(retryAt - 1);
   assert.equal(fx.deliveries.length, 1);
   fx.result({ status: "uncertain" });
-  await fx.tick(second + 2 * minute + 30_000);
+  await fx.tick(retryAt);
   assert.equal((await fx.status(schedule))?.state, "uncertain");
   await fx.tick(second + 4 * minute);
   assert.equal(fx.deliveries.length, 2);
@@ -135,6 +147,7 @@ test("preferences reschedule local time atomically and the weekly recap has a st
     kind: "weekly", minute: 21 * 60, weekdays: 2,
   });
   const before = await fx.schedule(schedule);
+  const staleOwner = await fx.owner();
   await saveClockPreferences(fx.db, ownerId, "Europe/London", 1, due - minute);
   const after = await fx.schedule(schedule);
   assert.equal(after.timezone, "Europe/London");
@@ -142,6 +155,9 @@ test("preferences reschedule local time atomically and the weekly recap has a st
   assert.equal(after.revision, before.revision + 1);
   await fx.tick(before.ready_at);
   assert.equal(fx.deliveries.length, 0);
+  await claimReminders(fx.db, staleOwner, after.ready_at);
+  assert.equal(await fx.status(schedule), null);
+  assert.equal((await fx.schedule(schedule)).next_due_at, after.next_due_at);
   await fx.tick(after.ready_at);
   assert.match(fx.deliveries[0], /Week of 2026-11-30/);
   assert.equal((await fx.status(schedule))?.state, "sent");
@@ -162,14 +178,105 @@ test("snoozing a queued delivery defers that occurrence rather than tomorrow's",
   assert.equal((await fx.schedule(id)).next_due_on, "2026-12-08");
 });
 
-test("an older missed occurrence preserves today's catch-up slot", async (t) => {
+test("catch-up delivers the latest eligible occurrence after downtime, including the deadline", async (t) => {
+  const fx = await setup(t);
+  const habitId = await fx.habit("Catch-up");
+  const schedule = await saveSchedule(fx.db, await fx.owner(), due - 24 * 60 * minute - minute, {
+    kind: "habit", habitId, minute: 21 * 60, weekdays: 127,
+  });
+  assert.equal((await fx.schedule(schedule)).next_due_on, "2026-12-06");
+  const resumed = due + 15 * minute;
+  await Promise.all([fx.tick(resumed), fx.tick(resumed)]);
+  assert.equal(fx.deliveries.length, 1);
+  assert.match(fx.deliveries[0], /Catch-up/);
+  assert.equal((await fx.status(schedule))?.state, "sent");
+  assert.equal((await fx.schedule(schedule)).next_due_on, "2026-12-08");
+});
+
+test("snoozing a rate-limited occurrence preserves it and its following recurrence", async (t) => {
+  const fx = await setup(t);
+  const schedule = await fx.create(await fx.habit("Walk"));
+  fx.result({ status: "limited", retryAfter: 60 });
+  await fx.tick(due);
+  assert.equal((await fx.status(schedule))?.state, "retry");
+  const following = (await fx.schedule(schedule)).next_due_at;
+
+  const retryAt = await fx.retryTime(schedule);
+  await fx.control(schedule, "snooze", due + 30_000);
+  const postponed = (await fx.schedule(schedule)).ready_at;
+  assert.equal(postponed, retryAt + 15 * minute);
+  assert.equal((await fx.schedule(schedule)).snoozed_until, postponed);
+  assert.equal((await fx.schedule(schedule)).next_due_at, following);
+
+  fx.result({ status: "sent", messageId: 124 });
+  await fx.tick(postponed - 1);
+  assert.equal(fx.deliveries.length, 1);
+  await Promise.all([fx.tick(postponed), fx.tick(postponed)]);
+  assert.equal(fx.deliveries.length, 2);
+  assert.equal((await fx.status(schedule))?.telegram_message_id, 124);
+  assert.equal((await fx.schedule(schedule)).ready_at, following);
+  assert.equal((await fx.schedule(schedule)).snoozed_until, null);
+});
+
+test("a stale send attempt cannot suppress a newer rate-limit retry", async (t) => {
   const fx = await setup(t);
   const id = await fx.create(await fx.habit("Walk"));
-  const tomorrow = due + 24 * 60 * minute;
-  await fx.tick(tomorrow + 2 * minute);
-  assert.equal((await fx.status(id))?.state, "expired");
-  assert.equal((await fx.schedule(id)).ready_at, tomorrow);
-  await fx.tick(tomorrow + 3 * minute);
-  assert.equal((await fx.status(id))?.state, "sent");
-  assert.equal(fx.deliveries.length, 1);
+  fx.result({ status: "limited", retryAfter: 30 });
+  await fx.tick(due);
+  const previous = await fx.db.prepare(`
+    SELECT d.*, s.kind, s.habit_id FROM reminder_deliveries d JOIN schedules s ON s.id = d.schedule_id
+    WHERE d.owner_id = ? AND d.schedule_id = ?
+  `).bind(ownerId, id).first<Parameters<typeof sendAttempt>[2]>();
+  assert.ok(previous);
+  await fx.tick(previous.ready_at);
+  const latest = await fx.retryTime(id);
+  assert.ok(latest > previous.ready_at);
+  await sendAttempt(fx.env, await fx.owner(), previous, previous.ready_at, fx.deliver);
+  assert.equal(await fx.retryTime(id), latest);
+  assert.equal(fx.deliveries.length, 2);
+  fx.result({ status: "sent", messageId: 912 });
+  await fx.tick(latest);
+  assert.equal((await fx.status(id))?.telegram_message_id, 912);
+});
+
+test("legacy schedules drain within the 15-minute window with at most two sends per tick", async (t) => {
+  const fx = await setup(t);
+  const habitId = await fx.habit("Walk");
+  await fx.db.batch(Array.from({ length: 20 }, (_, index) => fx.db.prepare(`
+    INSERT INTO schedules (id, owner_id, habit_id, kind, minute, weekdays, timezone, next_due_at, next_due_on)
+    VALUES (?, ?, ?, 'habit', ?, 127, ?, ?, ?)
+  `).bind(`legacy-${index}`, ownerId, habitId, 21 * 60, timezone, due, today)));
+  for (let offset = 0; offset <= 15; offset++) {
+    // Reserve the worst-case four ticks for language recovery.
+    if (offset % 5 === 0) continue;
+    const delivered = fx.deliveries.length;
+    await fx.tick(due + offset * minute);
+    assert.ok(fx.deliveries.length - delivered <= 2);
+  }
+  const sent = await fx.db.prepare("SELECT count(*) AS total FROM reminder_deliveries WHERE state = 'sent'").first("total");
+  assert.equal(sent, 20);
+  assert.equal(fx.deliveries.length, 20);
+});
+
+test("a recovery-priority tick processes language while a reminder remains due", async (t) => {
+  const fx = await setup(t);
+  const now = Date.now();
+  const day = localDate(now, timezone);
+  const habitId = await saveHabit(fx.db, ownerId, day, {
+    name: "Priority", unit: "minutes", target: 20, period: "day", weekdays: 127,
+  });
+  const id = await fx.create(habitId);
+  await fx.db.prepare("UPDATE schedules SET next_due_at = ?, next_due_on = ? WHERE id = ?")
+    .bind(now - minute, day, id).run();
+  const { results: habits } = await fx.db.prepare("SELECT id, name, unit, active_from, archived_on FROM habits")
+    .all<Parameters<typeof validateLog>[0][number]>();
+  const completed = validateLog(habits, { habitId, quantity: 20, date: day, timezone, occurredAt: now }, day);
+  await writeSubmission(fx.db, ownerId, "telegram", "completed-priority-fixture", [completed], now);
+  await languageConsent(fx.db, ownerId, true);
+  await queueLanguage(fx.db, ownerId, "priority-ai", "Walked twenty minutes", timezone, now, now);
+  let calls = 0;
+  const env = { ...fx.env, AI: { run: async () => { calls++; throw Error("fixture failure"); } } } as unknown as Env;
+  await worker.scheduled({ cron: "* * * * *", scheduledTime: Math.floor(now / (5 * minute)) * 5 * minute, noRetry() {} }, env);
+  assert.equal(calls, 1);
+  assert.equal(await fx.status(id), null);
 });

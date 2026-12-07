@@ -1,5 +1,5 @@
 import type { Owner } from "../domain/habits.ts";
-import { InputError, trackerData } from "./data.ts";
+import { AFTER_DELETION, InputError, trackerData } from "./data.ts";
 
 export async function exportOwnerData(db: D1Database, owner: Owner, now: number) {
   const [data, { results: schedules }] = await Promise.all([
@@ -24,14 +24,16 @@ export async function exportOwnerData(db: D1Database, owner: Owner, now: number)
   };
 }
 
-export async function deleteOwnerData(db: D1Database, ownerId: string, confirmation: unknown, now: number) {
+export async function deleteOwnerData(
+  db: D1Database, ownerId: string, confirmation: unknown, now: number, issuedAt: number,
+) {
   if (confirmation !== "DELETE") throw new InputError("Type DELETE to confirm deletion.");
-  await db.batch([
+  const [result] = await db.batch([
+    db.prepare(`DELETE FROM owners WHERE id = ? AND ${AFTER_DELETION}`).bind(ownerId, issuedAt),
     db.prepare(`
-      INSERT INTO deletion_checkpoint (id, deleted_at)
-      SELECT 1, ? FROM owners WHERE id = ?
+      INSERT INTO deletion_checkpoint (id, deleted_at) SELECT 1, ? WHERE changes() = 1
       ON CONFLICT (id) DO UPDATE SET deleted_at = max(deletion_checkpoint.deleted_at, excluded.deleted_at)
-    `).bind(now, ownerId),
-    db.prepare("DELETE FROM owners WHERE id = ?").bind(ownerId),
+    `).bind(now),
   ]);
+  return result.meta.changes > 0;
 }

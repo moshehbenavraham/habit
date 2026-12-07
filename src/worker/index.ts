@@ -33,9 +33,13 @@ export default {
       return json({ error: "Temporarily unavailable. Retry shortly." }, 503);
     }
   },
-  async scheduled(_event: ScheduledController, env: Env) {
+  async scheduled(event: ScheduledController, env: Env) {
     if (env.MAINTENANCE_MODE === "true") return;
     const now = Date.now();
-    if (!await runReminders(env, now)) await recoverLanguage(env, now);
+    if (Math.floor(event.scheduledTime / 60_000) % 5 === 0) {
+      if (!await recoverLanguage(env, now)) await runReminders(env, now);
+    } else if (!await runReminders(env, now)) {
+      await recoverLanguage(env, now);
+    }
   },
 } satisfies ExportedHandler<Env>;
