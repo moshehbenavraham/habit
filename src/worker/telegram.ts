@@ -1,0 +1,102 @@
+import { localDate } from "../domain/calendar.ts";
+import { progressOn } from "../domain/habits.ts";
+import { sameSecret, telegramId } from "./auth.ts";
+import {
+  InputError, readOwner, savePreferences, startOwner, trackerData, validateLog, writeSubmission,
+} from "./data.ts";
+import { json, jsonObject, record } from "./http.ts";
+import type { Env } from "./index.ts";
+
+const WEBHOOK_SECRET = "X-Telegram-Bot-Api-Secret-Token";
+
+function reply(chatId: string, text: string) {
+  return json({ method: "sendMessage", chat_id: chatId, text });
+}
+
+export async function telegramWebhook(request: Request, env: Env, now: number) {
+  if (request.method !== "POST") return json({ error: "Use POST." }, 405);
+  if (!sameSecret(env.TELEGRAM_WEBHOOK_SECRET, request.headers.get(WEBHOOK_SECRET))) {
+    return json({ error: "Unauthorized" }, 401);
+  }
+
+  const update = await jsonObject(request);
+  const message = record(update.message);
+  const chat = record(message?.chat);
+  const sender = record(message?.from);
+  const userId = telegramId(sender?.id);
+  const chatId = telegramId(chat?.id);
+  const date = message?.date;
+  if (!userId || !chatId || userId !== chatId || chat?.type !== "private" || sender?.is_bot !== false ||
+    typeof date !== "number" || !Number.isSafeInteger(date) || date <= 0 || date * 1000 > now + 60_000 ||
+    typeof update.update_id !== "number" || !Number.isSafeInteger(update.update_id) || update.update_id < 0) {
+    return json({ ok: true });
+  }
+
+  const text = typeof message?.text === "string" ? message.text.trim() : "";
+  const command = /^\/(\w+)(?:@\w+)?(?:\s+([\s\S]*))?$/.exec(text);
+  const action = command?.[1].toLowerCase();
+  const args = command?.[2]?.trim() ?? "";
+  if (action === "whoami" && (!env.TELEGRAM_OWNER_ID || env.TELEGRAM_OWNER_ID === userId)) {
+    return reply(chatId, `Your Telegram user ID is ${userId}.`);
+  }
+  if (env.TELEGRAM_OWNER_ID !== userId || !action) return json({ ok: true });
+
+  try {
+    if (action === "start") {
+      await startOwner(env.DB, userId, chatId);
+      const owner = await readOwner(env.DB, userId);
+      return reply(chatId, owner?.timezone
+        ? "Open the dashboard from the bot menu. Use /habits, /log or /today."
+        : "Set your timezone with /timezone Asia/Jerusalem, or open the dashboard from the bot menu.");
+    }
+    if (!["timezone", "habits", "log", "today"].includes(action)) return json({ ok: true });
+    const owner = await readOwner(env.DB, userId);
+    if (!owner?.chat_id) return reply(chatId, "Send /start first.");
+    if (action === "timezone") {
+      await savePreferences(env.DB, userId, args, owner.week_starts_on);
+      return reply(chatId, `Timezone saved. Your dashboard uses ${args}.`);
+    }
+    if (!owner.timezone) return reply(chatId, "Set your timezone first. Example /timezone Asia/Jerusalem");
+    const today = localDate(now, owner.timezone);
+    const data = await trackerData(env.DB, userId);
+
+    if (action === "habits") {
+      const names = data.habits.filter((habit) => habit.archived_on === null).map((habit) => habit.name);
+      return reply(chatId, names.length
+        ? `${names.join("\n").slice(0, 3800)}\n\nExample /log 12 Walk`
+        : "Create your first habit in the dashboard.");
+    }
+    if (action === "today") {
+      const rows = progressOn(data, today, owner.week_starts_on).filter((row) => row.scheduled);
+      return reply(chatId, rows.length
+        ? rows.map(({ habit, goal, total, complete }) =>
+          `${complete ? "✓ " : ""}${habit.name} · ${total / 1000}/${goal.target_milli / 1000} ${habit.unit}`)
+          .join("\n").slice(0, 4000)
+        : "You have no habits scheduled today.");
+    }
+
+    const receipt = await env.DB.prepare(
+      "SELECT 1 FROM submissions WHERE owner_id = ? AND source = 'telegram' AND source_key = ?",
+    ).bind(userId, String(update.update_id)).first();
+    if (receipt) return json({ ok: true });
+    const entry = /^(\d+(?:\.\d+)?)\s+(.+?)(?:\s+@(\d{4}-\d{2}-\d{2}))?$/.exec(args);
+    if (!entry) return reply(chatId, "Use /log 12 Walk or /log 12 Walk @2026-12-06.");
+    const [, quantity, name, explicitDate] = entry;
+    const habit = data.habits.find((habit) => habit.name.toLowerCase() === name.normalize("NFKC").toLowerCase() &&
+      (!habit.archived_on || (explicitDate && explicitDate < habit.archived_on)));
+    if (!habit) return reply(chatId, "Habit unavailable. Use /habits to see your active habits.");
+    const occurredAt = date * 1000;
+    const event = validateLog(data.habits, {
+      habitId: habit.id, quantity: Number(quantity),
+      date: explicitDate ?? localDate(occurredAt, owner.timezone), timezone: owner.timezone,
+      occurredAt: explicitDate ? null : occurredAt,
+    }, today);
+    const accepted = await writeSubmission(env.DB, userId, "telegram", String(update.update_id), [event], now);
+    return accepted
+      ? reply(chatId, `Logged ${event.quantityMilli / 1000} ${habit.unit} for ${habit.name} on ${event.date}.`)
+      : json({ ok: true });
+  } catch (error) {
+    if (error instanceof InputError) return reply(chatId, error.message);
+    throw error;
+  }
+}

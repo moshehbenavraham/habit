@@ -5,9 +5,11 @@
 ## Implementation status
 
 - [Foundation PR #1](https://github.com/moshehbenavraham/habit/pull/1) adds the Worker, Vite Mini App shell, initial owner migration, and CI. Use Node 24 and `npm ci`; run `npm run check`, `npm test`, `npm run db:local`, and `npm run deploy:preview`. For a local session, copy `.dev.vars.example` to `.dev.vars` and run `npm run dev` after applying migrations. The root checkout's `.env` is reserved for rollout. The dedicated worktree uses synthetic values.
-- Data branch `feature/habit-data` adds migration `0002`, goal revisions, manual receipts, logs and the shared calendar and progress calculations. Miniflare exercised the owner upgrade, concurrent two-event replay, transactional rollback, corrections, archives, and Jerusalem dates around both DST changes. Wrangler applied the schema locally.
-- Phase 3 is the first usable slice. Wire the shared data service to the authenticated Telegram webhook and Mini App API. Stack each PR on its dependency.
-- The Cloudflare account has a `workers.dev` subdomain. The configured bot, [@track_habitbot](https://t.me/track_habitbot), has a valid token and an empty webhook configuration. The Worker and D1 database still need provisioning. The Wrangler DB ID is a local placeholder.
+- [Data PR #2](https://github.com/moshehbenavraham/habit/pull/2) adds migration `0002`, goal revisions, manual receipts, logs and the shared calendar and progress calculations. Miniflare exercised the owner upgrade, concurrent two-event replay, transactional rollback, corrections, archives, and Jerusalem dates around both DST changes. Wrangler applied the schema locally.
+- Manual check-in branch `feature/manual-check-ins` adds the signed, owner-only API and webhook. The bot supports `/start`, `/timezone Asia/Jerusalem`, `/habits`, `/log 12 Walk`, and `/today`. Add `@YYYY-MM-DD` after the habit name to backdate a log. Start from the bot's private chat, then open its menu to use the dashboard. Signed launch data expires after an hour. The app prompts the owner to reopen it when needed.
+- Local integration tests exercised both interfaces with the same D1 instance. Browser QA used a synthetic signed session at 390 and 1280 CSS pixels, logged eight additional minutes, corrected that entry to seven, and confirmed a 19-minute total after reloading. The three views use the same visual layout and fixed canonical units. Hosted Verify passed on the data branch.
+- Next up is opt-in language interpretation and recoverable pending receipts. Continue stacking PRs on their dependencies.
+- Cloudflare lists Workers Free as the current plan. The account has a `workers.dev` subdomain, and a private pairing message verified the non-Premium owner of [@track_habitbot](https://t.me/track_habitbot). The owner ID is in the ignored root `.env`. See Phase 7 for the remaining rollout checks.
 
 Manual logging and reminders must keep working when AI is unavailable.
 

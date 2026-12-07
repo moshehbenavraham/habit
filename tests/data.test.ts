@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { URL } from "node:url";
-import { Miniflare } from "miniflare";
+import { ownerId, testDatabase } from "./fixture.ts";
 import { localDate, weekStart } from "../src/domain/calendar.ts";
 import { currentStreak, progressOn, weekReport } from "../src/domain/habits.ts";
 import {
@@ -13,31 +11,12 @@ import {
 const timezone = "Asia/Jerusalem";
 const friday = "2026-12-04";
 const monday = "2026-12-07";
-const ownerId = "4503599627370001";
 
 test("D1 schema upgrades with data and accepts a two-habit receipt exactly once", async (t) => {
-  const runtime = new Miniflare({
-    workers: [{ config: {
-      name: "habit-tests",
-      compatibilityDate: "2026-12-03",
-      manifest: {
-        mainModule: "index.js",
-        modules: { "index.js": { type: "esm", contents: "export default {}" } },
-      },
-      env: { DB: { type: "d1", id: "habit-tests" } },
-    } }],
+  const db = await testDatabase(t, async (db) => {
+    await startOwner(db, ownerId, ownerId);
+    await savePreferences(db, ownerId, timezone, 1);
   });
-  t.after(() => runtime.dispose());
-  const db = await runtime.getD1Database("DB") as unknown as D1Database;
-
-  for (const filename of ["0001_owner.sql", "0002_habit_data.sql"]) {
-    const sql = await readFile(new URL(`../migrations/${filename}`, import.meta.url), "utf8");
-    await db.batch(sql.split(";").filter((statement) => statement.trim()).map((statement) => db.prepare(statement)));
-    if (filename === "0001_owner.sql") {
-      await startOwner(db, ownerId, ownerId);
-      await savePreferences(db, ownerId, timezone, 1);
-    }
-  }
   assert.equal((await readOwner(db, ownerId))?.timezone, timezone);
   assert.equal((await readOwner(db, ownerId))?.chat_id, ownerId);
 

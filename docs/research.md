@@ -30,4 +30,6 @@ Use a local `CLOUDFLARE_API_TOKEN` for Cloudflare provisioning and deployment. K
 
 A local Miniflare/workerd trial used a D1 binding and a simulated Telegram recipient. Editing postponed delivery, canceling or completing a habit suppressed it, and a duplicate tick produced one send attempt. A separately seeded next-day occurrence was processed once on a late tick. Independent SQLite checks preserved the original two habit events across ten duplicate submissions. Jerusalem calendar checks found a 23-hour spring day and a 25-hour autumn day.
 
+The private account showed Workers Free as the current plan, and a private Telegram pairing message verified that the owner account is non-Premium. Local release evidence for the manual check-in slice is in the [implementation plan](./implementation-plan.md#implementation-status).
+
 Before calling the app ready, exercise the real bot webhook and Mini App owner checks, edit and cancel a recurring reminder from the dashboard, and verify both delivery and suppression on a non-Premium account. Check automatic recurrence across timezone changes, D1 recovery, hosted CPU use, Workers AI extraction and transcription, and manual logging after AI quota exhaustion. The local experiments used synthetic data.
