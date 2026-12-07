@@ -58,13 +58,13 @@ function Progress({ total, max, label }: { total: number; max: number; label: st
   </div>;
 }
 
-function CheckIn({ habit, today, remaining, mutate }: {
-  habit: Habit; today: string; remaining: number; mutate: Mutate;
+function CheckIn({ habit, remaining, mutate }: {
+  habit: Habit; remaining: number; mutate: Mutate;
 }) {
   const [operationId, setOperationId] = useState(() => crypto.randomUUID());
   const [quantity, setQuantity] = useState("");
   return <ActionForm action={async (form) => {
-    await mutate("logs", "POST", { operationId, habitId: habit.id, date: today, quantity: Number(form.get("quantity")) });
+    await mutate("logs", "POST", { operationId, habitId: habit.id, quantity: Number(form.get("quantity")) });
     setOperationId(crypto.randomUUID());
     setQuantity("");
   }}>
@@ -102,7 +102,7 @@ function Today({ data, today, mutate, showHabits }: {
         <p><strong>{value(total)}</strong> / {value(goal.target_milli)} {habit.unit}
           {goal.period === "week" && " this week"}</p>
         <Progress total={total} max={goal.target_milli} label={`${habit.name} progress`} />
-        <CheckIn habit={habit} today={today} remaining={goal.target_milli - total} mutate={mutate} />
+        <CheckIn habit={habit} remaining={goal.target_milli - total} mutate={mutate} />
       </section>)}
     </>}
   </>;

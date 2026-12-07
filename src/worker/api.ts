@@ -1,12 +1,29 @@
 import { localDate } from "../domain/calendar.ts";
 import { verifyInitData } from "./auth.ts";
 import {
-  archiveHabit, correctLog, InputError, readOwner, removeLog, saveHabit, savePreferences,
+  archiveHabit, correctLog, InputError, quantityMilli, readOwner, removeLog, saveHabit, savePreferences,
   trackerData, validateLog, writeSubmission,
 } from "./data.ts";
 import { json, jsonObject } from "./http.ts";
 import type { Env } from "./index.ts";
 import { languageConsent } from "./language-jobs.ts";
+
+async function savedOperation(db: D1Database, ownerId: string, operationId: string, habitId: unknown,
+  quantity: unknown, date: unknown,
+) {
+  const existing = await db.prepare(`
+    SELECT json_extract(interpretation, '$[0].habitId') AS habitId,
+      json_extract(interpretation, '$[0].quantityMilli') AS amount,
+      json_extract(interpretation, '$[0].date') AS date
+    FROM submissions WHERE owner_id = ? AND source = 'dashboard' AND source_key = ?
+  `).bind(ownerId, operationId).first<{ habitId: string; amount: number; date: string }>();
+  if (!existing) return null;
+  if (existing.habitId !== habitId || existing.amount !== quantityMilli(quantity) ||
+    (date !== undefined && existing.date !== date)) {
+    return json({ error: "The earlier save completed with different details. Review it in History before adding another entry." }, 409);
+  }
+  return json({ saved: true });
+}
 
 export async function dashboardApi(request: Request, env: Env, path: string, now: number) {
   const raw = request.headers.get("X-Telegram-Init-Data") ?? "";
@@ -61,16 +78,17 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
     if (typeof operationId !== "string" || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(operationId)) {
       throw new InputError("A valid operation ID is required.");
     }
-    const saved = await env.DB.prepare(
-      "SELECT 1 FROM submissions WHERE owner_id = ? AND source = 'dashboard' AND source_key = ?",
-    ).bind(id, operationId).first();
-    if (saved) return json({ saved: true });
+    const saved = await savedOperation(env.DB, id, operationId, habitId, quantity, date);
+    if (saved) return saved;
     const { habits } = await trackerData(env.DB, id);
+    const creditedOn = date === undefined ? today : date;
     const event = validateLog(habits, {
-      habitId, quantity, date, timezone: owner.timezone, occurredAt: date === today ? now : null,
+      habitId, quantity, date: creditedOn, timezone: owner.timezone, occurredAt: creditedOn === today ? now : null,
     }, today);
     const accepted = await writeSubmission(env.DB, id, "dashboard", operationId, [event], now);
-    return json({ saved: true }, accepted ? 201 : 200);
+    if (accepted) return json({ saved: true }, 201);
+    return (await savedOperation(env.DB, id, operationId, habitId, quantity, date)) ??
+      json({ error: "Temporarily unavailable. Retry shortly." }, 503);
   }
 
   if (method === "PUT" && logMatch) {

@@ -1,8 +1,8 @@
-import { localDate } from "../domain/calendar.ts";
-import { progressOn } from "../domain/habits.ts";
+import { isLocalDate, localDate } from "../domain/calendar.ts";
+import { activeOn, progressOn } from "../domain/habits.ts";
 import { sameSecret, telegramId } from "./auth.ts";
 import {
-  InputError, readOwner, savePreferences, startOwner, trackerData, validateLog, writeSubmission,
+  InputError, readOwner, saveTelegramTimezone, startOwner, trackerData, validateLog, writeSubmission,
 } from "./data.ts";
 import { json, jsonObject, record } from "./http.ts";
 import type { Env } from "./index.ts";
@@ -54,8 +54,8 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
     const owner = await readOwner(env.DB, userId);
     if (!owner?.chat_id) return reply(chatId, "Send /start first.");
     if (action === "timezone") {
-      await savePreferences(env.DB, userId, args, owner.week_starts_on);
-      return reply(chatId, `Timezone saved. Your dashboard uses ${args}.`);
+      const accepted = await saveTelegramTimezone(env.DB, userId, args, update.update_id, now);
+      return accepted ? reply(chatId, `Timezone saved. Your dashboard uses ${args}.`) : json({ ok: true });
     }
     if (!owner.timezone) return reply(chatId, "Set your timezone first. Example /timezone Asia/Jerusalem");
     if (!action || action === "clarify") {
@@ -102,13 +102,18 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
     const entry = /^(\d+(?:\.\d+)?)\s+(.+?)(?:\s+@(\d{4}-\d{2}-\d{2}))?$/.exec(args);
     if (!entry) return reply(chatId, "Use /log 12 Walk or /log 12 Walk @2026-12-06.");
     const [, quantity, name, explicitDate] = entry;
-    const habit = data.habits.find((habit) => habit.name.toLowerCase() === name.normalize("NFKC").toLowerCase() &&
-      (!habit.archived_on || (explicitDate && explicitDate < habit.archived_on)));
-    if (!habit) return reply(chatId, "Habit unavailable. Use /habits to see your active habits.");
     const occurredAt = date * 1000;
+    const creditedOn = explicitDate ?? localDate(occurredAt, owner.timezone);
+    if (!isLocalDate(creditedOn) || creditedOn > today) {
+      throw new InputError("Choose a date when the habit was active, up to today.");
+    }
+    const nameKey = name.normalize("NFKC").toLowerCase();
+    const matching = data.habits.filter((habit) => habit.name.toLowerCase() === nameKey && activeOn(habit, creditedOn));
+    if (matching.length === 0) return reply(chatId, "Habit unavailable. Use /habits to see your active habits.");
+    if (matching.length > 1) return reply(chatId, "More than one habit used that name on this date. Add the entry in the dashboard.");
+    const [habit] = matching;
     const event = validateLog(data.habits, {
-      habitId: habit.id, quantity: Number(quantity),
-      date: explicitDate ?? localDate(occurredAt, owner.timezone), timezone: owner.timezone,
+      habitId: habit.id, quantity: Number(quantity), date: creditedOn, timezone: owner.timezone,
       occurredAt: explicitDate ? null : occurredAt,
     }, today);
     const accepted = await writeSubmission(env.DB, userId, "telegram", String(update.update_id), [event], now);
