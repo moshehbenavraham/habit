@@ -46,6 +46,11 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
   if (env.TELEGRAM_OWNER_ID !== userId || (!text && !voice)) return json({ ok: true });
 
   try {
+    if (action !== "today" && action !== "habits" &&
+      await env.DB.prepare("SELECT 1 FROM deletion_checkpoint WHERE id = 1 AND deleted_at >= ?")
+        .bind(date * 1000).first()) {
+      return json({ ok: true });
+    }
     if (action === "start") {
       await startOwner(env.DB, userId, chatId, date * 1000);
       const owner = await readOwner(env.DB, userId);

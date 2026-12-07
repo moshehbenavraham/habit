@@ -157,7 +157,14 @@ export async function processLanguage(
         WHERE owner_id = ? AND update_id = ? AND state = 'working' AND available_at = ?
       `).bind(ownerId, updateId, job.available_at).run();
       if (changed.meta.changes === 1) {
-        await notify(`${result.question}\nReply with /clarify ${updateId} followed by your answer.\n${MANUAL}`);
+        const delivery = await notify(`${result.question}\nReply with /clarify ${updateId} followed by your answer.\n${MANUAL}`);
+        if ((delivery.status === "limited" || delivery.status === "failed") && job.attempts < MAX_TRIES) {
+          const retry = now + (Date.now() - begin) + (delivery.status === "limited" ? delivery.retryAfter * 1000 : 60_000);
+          await db.prepare(`
+            UPDATE language_jobs SET state = 'pending', available_at = ?
+            WHERE owner_id = ? AND update_id = ? AND state = 'clarify' AND available_at = ? AND expires_at > ?
+          `).bind(retry, ownerId, updateId, job.available_at, retry).run();
+        }
       }
       return;
     }

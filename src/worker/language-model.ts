@@ -45,6 +45,40 @@ function hasUnit(text: string, unit: string) {
   });
 }
 
+const SMALL_NUMBERS = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+const TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split(" ");
+const VALUES = new Map([
+  ...SMALL_NUMBERS.map((word, value) => [word, value] as const),
+  ...TENS.map((word, index) => [word, (index + 2) * 10] as const),
+  ["hundred", 100], ["thousand", 1000], ["million", 1_000_000],
+] as const);
+const WORD_NUMBER = new RegExp(
+  `\\b(?:${[...VALUES.keys()].join("|")})(?:[ -](?:(?:and|point)[ -])?(?:${[...VALUES.keys()].join("|")}))*\\b`,
+  "gi",
+);
+
+function hasAmount(evidence: string, quantity: unknown) {
+  if (typeof quantity !== "number") return false;
+  if ([...evidence.matchAll(/\d+(?:\.\d+)?/g)].some(([number]) => Number(number) === quantity)) return true;
+  return [...evidence.matchAll(WORD_NUMBER)].some(([written]) => {
+    const [whole, fraction] = written.toLowerCase().split(" point ");
+    let total = 0;
+    let group = 0;
+    for (const word of whole.split(/[ -]/)) {
+      const value = VALUES.get(word);
+      if (value === undefined) continue;
+      if (value === 100) group = (group || 1) * value;
+      else if (value >= 1000) {
+        total += (group || 1) * value;
+        group = 0;
+      } else group += value;
+    }
+    const decimals = fraction?.split(" ").map((word) => VALUES.get(word)).join("") ?? "";
+    if (fraction && !/^\d+$/.test(decimals)) return false;
+    return Number(`${total + group}.${decimals}`) === quantity;
+  });
+}
+
 export function modelContent(response: unknown): string {
   const result = record(response);
   const choice = Array.isArray(result?.choices) ? record(result.choices[0]) : null;
@@ -99,7 +133,11 @@ export async function interpretLog(ai: Ai, input: ModelInput, habits: Habit[], n
       return { status: "clarify", question: `What was the amount for ${habit.name} in ${habit.unit}?` };
     }
     const unit = habit.unit.toLowerCase();
-    if (unit !== "check-ins" && !hasUnit(candidate.evidence, unit)) {
+    const support = input.answer && result.events.length === 1
+      ? `${input.text} ${input.answer}`
+      : candidate.evidence;
+    if ((unit !== "check-ins" && !hasUnit(support, unit)) ||
+      ((unit !== "check-ins" || candidate.quantity !== 1) && !hasAmount(support, candidate.quantity))) {
       return { status: "clarify", question: `What was the amount for ${habit.name} in ${habit.unit}?` };
     }
     try {

@@ -70,9 +70,10 @@ test("Telegram and Mini App share entries, preserve ownership, and deduplicate r
   assert.deepEqual(await (await bot("/log 12 Walk", 5)).json(), { ok: true });
   const first = await (await web("dashboard")).json() as { today: string; logs: unknown[] };
   assert.equal(first.logs.length, 1);
-  const payload = { habitId: id, quantity: 8, date: first.today, operationId: crypto.randomUUID() };
+  const payload = { habitId: id, quantity: 8, operationId: crypto.randomUUID() };
   assert.equal((await web("logs", "POST", payload)).status, 201);
   assert.equal((await web("logs", "POST", payload)).status, 200);
+  assert.equal((await web("logs", "POST", { ...payload, quantity: 9 })).status, 409);
   assert.equal((await web("logs", "POST", { ...payload, operationId: crypto.randomUUID() }, "23")).status, 403);
   assert.match((await (await bot("/today", 6)).json() as { text: string }).text, /✓ Walk · 20\/20/);
   const reloaded = await (await web("dashboard")).json() as {

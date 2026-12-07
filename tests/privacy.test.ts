@@ -7,7 +7,7 @@ import worker from "../src/worker/index.ts";
 import { languageConsent, queueLanguage } from "../src/worker/language-jobs.ts";
 import { claimReminders, runReminders } from "../src/worker/reminder-delivery.ts";
 import { saveClockPreferences, saveSchedule } from "../src/worker/schedules.ts";
-import { ownerId, signInitData, testDatabase, token } from "./fixture.ts";
+import { ownerId, signInitData, telegramUpdate, testDatabase, token, webhookSecret } from "./fixture.ts";
 
 const timezone = "Asia/Jerusalem";
 const now = Date.now();
@@ -54,7 +54,7 @@ test("export is owner-only and confirmed deletion stops queued work and removes 
   await saveSchedule(db, owner, due - 60_000, { kind: "habit", habitId, minute: 21 * 60, weekdays: 127 });
   await claimReminders(db, owner, due);
   await db.prepare("INSERT INTO weekly_coaching VALUES (?, '2026-11-30', 'sample', 'Test coaching')").bind(ownerId).run();
-  const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token } as Env;
+  const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: webhookSecret } as Env;
   const request = (path: string, method = "GET", body?: unknown, userId = ownerId) =>
     worker.fetch(new Request("https://habit.test/api/" + path, {
       method, headers: { "X-Telegram-Init-Data": signInitData(now, userId) },
@@ -88,5 +88,11 @@ test("export is owner-only and confirmed deletion stops queued work and removes 
   assert.equal(await readOwner(db, ownerId), null);
   await startOwner(db, ownerId, ownerId, checkpoint + 1000);
   assert.ok(await readOwner(db, ownerId));
+  const oldUpdate = await worker.fetch(new Request("https://habit.test/telegram/webhook", {
+    method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": webhookSecret },
+    body: JSON.stringify(telegramUpdate("/timezone UTC", 31, checkpoint - 2000)),
+  }), env);
+  assert.deepEqual(await oldUpdate.json(), { ok: true });
+  assert.equal((await readOwner(db, ownerId))?.timezone, null);
   assert.equal((await request("dashboard")).status, 200);
 });

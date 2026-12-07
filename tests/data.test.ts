@@ -57,6 +57,9 @@ test("D1 schema upgrades with data and accepts a two-habit receipt exactly once"
   const fridayWalk = saved.logs.find((log) => log.habit_id === walk)!;
   await correctLog(db, ownerId, fridayWalk.id, 12, friday, monday);
   await archiveHabit(db, ownerId, walk, monday);
+  await assert.rejects(correctLog(db, ownerId, fridayWalk.id, 12, monday, monday), /when the habit was active/);
+  const existingMonday = completed.logs.find((log) => log.habit_id === walk && log.credited_on === monday)!;
+  await correctLog(db, ownerId, existingMonday.id, 10, monday, monday);
   await assert.rejects(writeSubmission(db, ownerId, "dashboard", "after-archive", [event(walk, 1, monday)], now),
     /no longer available/);
 

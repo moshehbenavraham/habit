@@ -201,12 +201,13 @@ export async function correctLog(
   db: D1Database, ownerId: string, id: string, quantity: unknown, date: unknown, today: string,
 ) {
   const log = await db.prepare(`
-    SELECT l.habit_id, h.active_from, h.archived_on
+    SELECT l.credited_on, h.active_from, h.archived_on
     FROM habit_logs l JOIN habits h ON l.owner_id = h.owner_id AND l.habit_id = h.id
     WHERE l.owner_id = ? AND l.id = ?
-  `).bind(ownerId, id).first<Pick<Habit, "active_from" | "archived_on"> & { habit_id: string }>();
+  `).bind(ownerId, id).first<Pick<Habit, "active_from" | "archived_on"> & { credited_on: string }>();
   if (!log) throw new InputError("This entry is unavailable.");
-  if (!isLocalDate(date) || date > today || date < log.active_from || (log.archived_on && date > log.archived_on)) {
+  if (!isLocalDate(date) || date > today || date < log.active_from ||
+    (log.archived_on && date >= log.archived_on && date !== log.credited_on)) {
     throw new InputError("Choose a date when the habit was active, up to today.");
   }
   await db.prepare(`

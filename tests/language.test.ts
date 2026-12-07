@@ -21,6 +21,7 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   const stretch = await saveHabit(db, ownerId, "2026-12-01", { ...spec, name: "Stretch", unit: "check-ins", target: 1 });
   const messages: string[] = [];
   let providerCalls = 0;
+  let limited = false;
   let model = () => ({ status: "none", events: [] as unknown[] });
   const env = {
     DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token,
@@ -34,7 +35,7 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   } as unknown as Env;
   const deliver = async (_token: string, _chat: string, text: string): Promise<DeliveryResult> => {
     messages.push(text);
-    return { status: "sent", messageId: messages.length };
+    return limited ? { status: "limited", retryAfter: 30 } : { status: "sent", messageId: messages.length };
   };
   const queue = (id: string, text: string) => queueLanguage(db, ownerId, id, text, timezone, now, now);
   const process = (id: string, time = now) => processLanguage(env, ownerId, id, time, deliver);
@@ -110,4 +111,17 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   assert.equal((await row("8"))?.text, null);
   await process("8");
   assert.equal(providerCalls, beforeRecovery);
+
+  limited = true;
+  await languageConsent(db, ownerId, true);
+  model = () => ({ status: "events", events: [event(walk, 20, "minutes", "2026-12-07", "Walked two minutes")] });
+  await queue("10", "Walked two minutes");
+  await process("10");
+  const retryAt = (await row("10"))!.available_at;
+  assert.ok(retryAt >= now + 30_000);
+  assert.equal((await row("10"))?.state, "pending");
+  limited = false;
+  await process("10", retryAt);
+  assert.equal((await row("10"))?.state, "clarify");
+  assert.equal((await trackerData(db, ownerId)).logs.length, 4);
 });
