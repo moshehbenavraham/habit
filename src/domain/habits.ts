@@ -6,6 +6,7 @@ export interface Owner {
   timezone: string | null;
   week_starts_on: 0 | 1;
   ai_logging: 0 | 1;
+  ai_voice: 0 | 1;
   ai_coaching: 0 | 1;
   delivery_enabled: 0 | 1;
   schedule_revision: number;

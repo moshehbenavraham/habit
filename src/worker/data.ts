@@ -170,6 +170,7 @@ export async function writeSubmission(
   const eligibleJob = `
     SELECT 1 FROM language_jobs j JOIN owners o ON o.id = j.owner_id
     WHERE j.owner_id = ? AND j.update_id = ? AND j.state = 'accepted' AND j.expires_at > ? AND o.ai_logging = 1
+      AND (j.uses_voice = 0 OR o.ai_voice = 1)
   `;
   const results = await db.batch([
     db.prepare(`

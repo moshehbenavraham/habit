@@ -42,7 +42,8 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
     const [data, schedules] = await Promise.all([trackerData(env.DB, id), readSchedules(env.DB, id)]);
     return json({
       preferences: {
-        timezone: owner.timezone, weekStartsOn: owner.week_starts_on, aiLogging: owner.ai_logging === 1,
+        timezone: owner.timezone, weekStartsOn: owner.week_starts_on,
+        aiLogging: owner.ai_logging === 1, aiVoice: owner.ai_voice === 1,
       },
       today,
       deliveryEnabled: owner.delivery_enabled === 1,
@@ -60,7 +61,7 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
 
   if (method === "PUT" && path === "/api/ai-preferences") {
     const body = await jsonObject(request);
-    await languageConsent(env.DB, id, body.aiLogging);
+    await languageConsent(env.DB, id, body.aiLogging, body.aiVoice);
     return json({ saved: true });
   }
 
