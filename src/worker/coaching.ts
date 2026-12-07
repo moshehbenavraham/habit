@@ -1,5 +1,5 @@
 import { withDeadline } from "./ai-timeout.ts";
-import { AFTER_DELETION, InputError } from "./data.ts";
+import { AFTER_DELETION, InputError, requireCurrentSession } from "./data.ts";
 import { record } from "./http.ts";
 import { modelContent, TEXT_MODEL } from "./language-model.ts";
 
@@ -11,12 +11,14 @@ interface ReportGoal {
   period: "day" | "week";
 }
 
-export async function coachingConsent(db: D1Database, ownerId: string, enabled: unknown) {
+export async function coachingConsent(db: D1Database, ownerId: string, enabled: unknown, issuedAt: number | null = null) {
   if (typeof enabled !== "boolean") throw new InputError("Choose whether to enable AI coaching.");
-  await db.batch([
-    db.prepare("UPDATE owners SET ai_coaching = ? WHERE id = ?").bind(Number(enabled), ownerId),
-    db.prepare("DELETE FROM weekly_coaching WHERE owner_id = ? AND ? = 0").bind(ownerId, Number(enabled)),
+  const [saved] = await db.batch([
+    db.prepare(`UPDATE owners SET ai_coaching = ? WHERE id = ? AND ${AFTER_DELETION}`).bind(Number(enabled), ownerId, issuedAt),
+    db.prepare(`DELETE FROM weekly_coaching WHERE owner_id = ? AND ? = 0 AND ${AFTER_DELETION}`)
+      .bind(ownerId, Number(enabled), issuedAt),
   ]);
+  if (saved.meta.changes === 0) await requireCurrentSession(db, issuedAt);
 }
 
 export async function coachingFor(

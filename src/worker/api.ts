@@ -1,7 +1,7 @@
 import { localDate } from "../domain/calendar.ts";
 import { verifyInitData } from "./auth.ts";
 import {
-  archiveHabit, correctLog, InputError, isAfterDeletion, quantityMilli, readHabits, readOwner, removeLog, saveHabit,
+  archiveHabit, correctLog, InputError, isAfterDeletion, quantityMilli, readHabits, readOwner, removeLog, REOPEN_TRACKER, saveHabit,
   trackerData, validateLog, writeSubmission,
 } from "./data.ts";
 import { json, jsonObject } from "./http.ts";
@@ -33,7 +33,7 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
   const raw = request.headers.get("X-Telegram-Init-Data") ?? "";
   if (!env.TELEGRAM_OWNER_ID) return json({ error: "Owner setup is pending." }, 403);
   const session = await verifyInitData(raw, env.TELEGRAM_BOT_TOKEN ?? "", now);
-  const reopen = () => json({ error: "Reopen the Mini App from Telegram to continue." }, 401);
+  const reopen = () => json({ error: REOPEN_TRACKER }, 401);
   if (!session) return reopen();
   const { id, issuedAt } = session;
   if (id !== env.TELEGRAM_OWNER_ID) return json({ error: "This tracker is private." }, 403);
@@ -61,13 +61,13 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
 
   if (method === "PUT" && path === "/api/preferences") {
     const body = await jsonObject(request);
-    await saveClockPreferences(env.DB, id, body.timezone, body.weekStartsOn, now);
+    await saveClockPreferences(env.DB, id, body.timezone, body.weekStartsOn, now, undefined, issuedAt);
     return json({ saved: true });
   }
 
   if (method === "PUT" && path === "/api/ai-preferences") {
     const body = await jsonObject(request);
-    await languageConsent(env.DB, id, body.aiLogging, body.aiVoice);
+    await languageConsent(env.DB, id, body.aiLogging, body.aiVoice, issuedAt);
     return json({ saved: true });
   }
 
@@ -82,7 +82,7 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
 
   if (method === "PUT" && path === "/api/coaching") {
     const body = await jsonObject(request);
-    await coachingConsent(env.DB, id, body.enabled);
+    await coachingConsent(env.DB, id, body.enabled, issuedAt);
     return json({ saved: true });
   }
 
@@ -92,22 +92,22 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
 
   const scheduleMatch = /^\/api\/schedules\/([0-9a-f-]{36})$/.exec(path);
   if ((method === "POST" && path === "/api/schedules") || (method === "PUT" && scheduleMatch)) {
-    const savedId = await saveSchedule(env.DB, owner, now, await jsonObject(request), scheduleMatch?.[1]);
+    const savedId = await saveSchedule(env.DB, owner, now, await jsonObject(request), scheduleMatch?.[1], issuedAt);
     return json({ id: savedId }, scheduleMatch ? 200 : 201);
   }
   if (method === "PATCH" && scheduleMatch) {
     const body = await jsonObject(request);
-    await controlSchedule(env.DB, owner, scheduleMatch[1], body.action, body.revision, now);
+    await controlSchedule(env.DB, owner, scheduleMatch[1], body.action, body.revision, now, issuedAt);
     return json({ saved: true });
   }
 
   if ((method === "POST" && path === "/api/habits") || (method === "PUT" && habitMatch)) {
     const { name, unit, period, target, weekdays } = await jsonObject(request);
-    const savedId = await saveHabit(env.DB, id, today, { name, unit, period, target, weekdays }, habitMatch?.[1]);
+    const savedId = await saveHabit(env.DB, id, today, { name, unit, period, target, weekdays }, habitMatch?.[1], issuedAt);
     return json({ id: savedId }, habitMatch ? 200 : 201);
   }
   if (method === "DELETE" && habitMatch) {
-    await archiveHabit(env.DB, id, habitMatch[1], today);
+    await archiveHabit(env.DB, id, habitMatch[1], today, issuedAt);
     return json({ saved: true });
   }
 
@@ -132,11 +132,11 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
 
   if (method === "PUT" && logMatch) {
     const body = await jsonObject(request);
-    await correctLog(env.DB, id, logMatch[1], body.quantity, body.date, today);
+    await correctLog(env.DB, id, logMatch[1], body.quantity, body.date, today, issuedAt);
     return json({ saved: true });
   }
   if (method === "DELETE" && logMatch) {
-    await removeLog(env.DB, id, logMatch[1]);
+    await removeLog(env.DB, id, logMatch[1], issuedAt);
     return json({ saved: true });
   }
   return json({ error: "Not found" }, 404);

@@ -94,7 +94,7 @@ function fractionAmount(part: string) {
 }
 
 function statedAmounts(evidence: string) {
-  const text = evidence.replace(/\s+/g, " ");
+  const text = evidence.replace(/\s+/g, " ").replace(NAMED_DATE, " ");
   const amounts: number[] = [];
   const unsigned = (at: number) => !/\b(?:negative|minus)\s+$/i.test(text.slice(0, at));
   let rest = "";
@@ -118,6 +118,39 @@ function statedAmounts(evidence: string) {
   return amounts;
 }
 
+const MONTHS = "january february march april may june july august september october november december".split(" ");
+const MONTH_NAME = MONTHS.join("|");
+const NAMED_DATE = new RegExp(
+  `\\b(?:(?<firstMonth>${MONTH_NAME}) (?<lastDay>\\d{1,2})|(?<firstDay>\\d{1,2}) (?<lastMonth>${MONTH_NAME}))` +
+  `(?:,? (?<year>\\d{4}))?\\b`,
+  "gi",
+);
+
+function statedLocalDates(text: string, originalDate: string, yesterday: string) {
+  const dates = new Set(text.match(/\b\d{4}-\d{2}-\d{2}\b/g));
+  if (/\byesterday\b/i.test(text)) dates.add(yesterday);
+  for (const match of text.matchAll(NAMED_DATE)) {
+    const { firstMonth, lastMonth, firstDay, lastDay, year } = match.groups!;
+    const month = String(MONTHS.indexOf((firstMonth ?? lastMonth).toLowerCase()) + 1).padStart(2, "0");
+    const day = (firstDay ?? lastDay).padStart(2, "0");
+    const originalYear = Number(originalDate.slice(0, 4));
+    const dateThisYear = `${originalYear}-${month}-${day}`;
+    const date = year ? `${year}-${month}-${day}`
+      : dateThisYear > originalDate ? `${originalYear - 1}-${month}-${day}` : dateThisYear;
+    if (isLocalDate(date)) dates.add(date);
+  }
+  return dates;
+}
+
+function supportsAmount(unit: string, quantity: unknown, evidence: string, answer: string | null = null) {
+  const support = answer ? `${evidence} ${answer}` : evidence;
+  if (unit !== "check-ins" && !hasUnit(support, unit)) return false;
+  if (unit === "check-ins" && quantity === 1) return true;
+  if (typeof quantity !== "number") return false;
+  const answerAmounts = answer ? statedAmounts(answer) : [];
+  return (answerAmounts.length ? answerAmounts : statedAmounts(support)).includes(quantity);
+}
+
 export function modelContent(response: unknown): string {
   const result = record(response);
   const choice = Array.isArray(result?.choices) ? record(result.choices[0]) : null;
@@ -137,8 +170,7 @@ export async function interpretLog(
   const today = localDate(now, input.timezone);
   const yesterday = addDays(originalDate, -1);
   const context = [input.text, input.answer].filter(Boolean).join(" ");
-  const statedDates = new Set(context.match(/\b\d{4}-\d{2}-\d{2}\b/g));
-  if (/\byesterday\b/i.test(context)) statedDates.add(yesterday);
+  const statedDates = statedLocalDates(context, originalDate, yesterday);
   const relevant = habits.filter((habit) => habit.archived_on === null || habit.archived_on > addDays(originalDate, -30));
   if (!relevant.length) return { status: "clarify", question: "Create a habit in the Tracker before logging." };
   const response: unknown = await ai.run(TEXT_MODEL, {
@@ -167,6 +199,7 @@ export async function interpretLog(
     return { status: "clarify", question: "Please confirm which habits you completed and their amounts." };
   }
   const events = [];
+  const needingAnswer: { unit: string; quantity: unknown; evidence: string; question: string }[] = [];
   for (const item of result.events) {
     const candidate = record(item);
     const habit = relevant.find(({ id }) => id === candidate?.habitId);
@@ -179,14 +212,12 @@ export async function interpretLog(
       return { status: "clarify", question: `What was the amount for ${habit.name} in ${habit.unit}?` };
     }
     const unit = habit.unit.toLowerCase();
-    const answer = result.events.length === 1 ? input.answer : null;
-    const support = answer ? context : candidate.evidence;
-    const answerAmounts = answer ? statedAmounts(answer) : [];
-    const quantities = answerAmounts.length ? answerAmounts : statedAmounts(support);
-    if ((unit !== "check-ins" && !hasUnit(support, unit)) ||
-      ((unit !== "check-ins" || candidate.quantity !== 1) &&
-        (typeof candidate.quantity !== "number" || !quantities.includes(candidate.quantity)))) {
-      return { status: "clarify", question: `What was the amount for ${habit.name} in ${habit.unit}?` };
+    const single = result.events.length === 1;
+    const evidence = single && input.answer ? input.text : candidate.evidence;
+    if (!supportsAmount(unit, candidate.quantity, evidence, single ? input.answer : null)) {
+      const question = `What was the amount for ${habit.name} in ${habit.unit}?`;
+      if (!input.answer || single) return { status: "clarify", question };
+      needingAnswer.push({ unit, quantity: candidate.quantity, evidence, question });
     }
     try {
       events.push(validateLog(relevant, {
@@ -197,6 +228,11 @@ export async function interpretLog(
       if (error instanceof InputError) return { status: "clarify", question: error.message };
       throw error;
     }
+  }
+  const [remaining] = needingAnswer;
+  if (remaining && (needingAnswer.length !== 1 ||
+    !supportsAmount(remaining.unit, remaining.quantity, remaining.evidence, input.answer))) {
+    return { status: "clarify", question: remaining.question };
   }
   return { status: "events", events };
 }

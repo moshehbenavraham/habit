@@ -146,3 +146,47 @@ test("coaching that was already in flight cannot cache a report in a recreated t
   assert.equal(await get(), null);
   assert.equal(await db.prepare("SELECT count(*) AS total FROM weekly_coaching").first("total"), 0);
 });
+
+test("delayed Mini App writes cannot change a recreated tracker", { timeout: 15_000 }, async (t) => {
+  const db = await testDatabase(t);
+  const before = Date.now();
+  await startOwner(db, ownerId, ownerId);
+  await saveClockPreferences(db, ownerId, "UTC", 1, before);
+  const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token } as Env;
+  const headers = { "X-Telegram-Init-Data": signInitData(before) };
+  const writes = [
+    ["preferences", "PUT", { timezone: "Asia/Jerusalem", weekStartsOn: 0 }],
+    ["ai-preferences", "PUT", { aiLogging: true, aiVoice: true }],
+    ["coaching", "PUT", { enabled: true }],
+    ["habits", "POST", { name: "Stale habit", unit: "minutes", period: "day", target: 20, weekdays: 127 }],
+    ["schedules", "POST", { kind: "weekly", minute: 1260, weekdays: 2 }],
+  ] as const;
+  const paused = writes.map(([path, method, payload]) => {
+    const entered = Promise.withResolvers<void>();
+    const body = Promise.withResolvers<string>();
+    class DelayedRequest extends Request {
+      override text() {
+        entered.resolve();
+        return body.promise;
+      }
+    }
+    const response = worker.fetch(new DelayedRequest("https://habit.test/api/" + path, { method, headers }), env);
+    return { entered: entered.promise, response, release: () => body.resolve(JSON.stringify(payload)) };
+  });
+  await Promise.all(paused.map(({ entered }) => entered));
+  const deletedAt = Date.now();
+  assert.equal(await deleteOwnerData(db, ownerId, "DELETE", deletedAt, before), true);
+  await startOwner(db, ownerId, ownerId, deletedAt + 1000);
+  await saveClockPreferences(db, ownerId, "UTC", 1, deletedAt + 1000);
+  paused.forEach(({ release }) => release());
+  for (const { response } of paused) assert.equal((await response).status, 401);
+  const fresh = await readOwner(db, ownerId);
+  assert.equal(fresh?.timezone, "UTC");
+  assert.equal(fresh?.week_starts_on, 1);
+  assert.equal(fresh?.ai_logging, 0);
+  assert.equal(fresh?.ai_voice, 0);
+  assert.equal(fresh?.ai_coaching, 0);
+  for (const table of ["habits", "schedules"]) {
+    assert.equal(await db.prepare(`SELECT count(*) AS total FROM ${table}`).first("total"), 0);
+  }
+});

@@ -2,7 +2,7 @@ import { withDeadline } from "./ai-timeout.ts";
 import { record } from "./http.ts";
 import { sendTelegram } from "./bot-api.ts";
 import { transcribeVoice } from "./voice.ts";
-import { AFTER_DELETION, InputError, readHabits, readOwner, writeSubmission } from "./data.ts";
+import { AFTER_DELETION, InputError, readHabits, readOwner, requireCurrentSession, writeSubmission } from "./data.ts";
 import type { LogEvent } from "./data.ts";
 import type { Env } from "./index.ts";
 import { INPUT_LIMIT, interpretLog } from "./language-model.ts";
@@ -28,21 +28,24 @@ interface Job {
   interpretation: string | null;
 }
 
-export async function languageConsent(db: D1Database, ownerId: string, enabled: unknown, voice?: unknown) {
+export async function languageConsent(
+  db: D1Database, ownerId: string, enabled: unknown, voice?: unknown, issuedAt: number | null = null,
+) {
   if (typeof enabled !== "boolean" || (voice !== undefined && typeof voice !== "boolean")) {
     throw new InputError("Choose whether to enable text and voice AI logging.");
   }
   const voiceEnabled = voice === undefined ? null : Number(voice);
-  await db.batch([
+  const [saved] = await db.batch([
     db.prepare(`
       UPDATE owners SET ai_logging = ?, ai_voice = CASE WHEN ? = 0 THEN 0 ELSE coalesce(?, ai_voice) END
-      WHERE id = ?
-    `).bind(Number(enabled), Number(enabled), voiceEnabled, ownerId),
+      WHERE id = ? AND ${AFTER_DELETION}
+    `).bind(Number(enabled), Number(enabled), voiceEnabled, ownerId, issuedAt),
     db.prepare(`
       UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL
-      WHERE owner_id = ? AND state <> 'finished' AND (? = 0 OR (uses_voice = 1 AND ? = 0))
-    `).bind(ownerId, Number(enabled), voiceEnabled),
+      WHERE owner_id = ? AND state <> 'finished' AND (? = 0 OR (uses_voice = 1 AND ? = 0)) AND ${AFTER_DELETION}
+    `).bind(ownerId, Number(enabled), voiceEnabled, issuedAt),
   ]);
+  if (saved.meta.changes === 0) await requireCurrentSession(db, issuedAt);
 }
 
 export async function queueLanguage(
