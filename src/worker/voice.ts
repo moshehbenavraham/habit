@@ -68,14 +68,14 @@ function encodeAudio(audio: Uint8Array) {
 
 export async function transcribeVoice(
   ai: Ai, botToken: string, fileId: string, consent: () => Promise<boolean>, request = fetch,
+  signal = AbortSignal.timeout(15_000),
 ) {
-  const signal = AbortSignal.timeout(15_000);
   const audio = await downloadVoice(botToken, fileId, signal, request);
   if (!await consent()) throw new InputError("AI logging is off.");
   signal.throwIfAborted();
   const output = record(await ai.run(VOICE_MODEL, {
     audio: encodeAudio(audio), task: "transcribe", vad_filter: true, condition_on_previous_text: false,
-  }));
+  }, { signal }));
   const neurons = record(output?.usage)?.neurons;
   if (typeof neurons === "number" && Number.isFinite(neurons)) console.log("voice_neurons", neurons);
   const text = typeof output?.text === "string" ? output.text.trim() : "";

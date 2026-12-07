@@ -4,7 +4,7 @@ import { ownerId, testDatabase } from "./fixture.ts";
 import { localDate, weekStart } from "../src/domain/calendar.ts";
 import { currentStreak, progressOn, weekReport } from "../src/domain/habits.ts";
 import {
-  archiveHabit, correctLog, readOwner, saveHabit, trackerData,
+  archiveHabit, correctLog, InputError, readOwner, saveHabit, trackerData,
   validateLog, writeSubmission,
 } from "../src/worker/data.ts";
 
@@ -36,10 +36,24 @@ test("D1 schema upgrades with data and accepts a two-habit receipt exactly once"
   assert.equal(saved.logs.length, 2);
   assert.ok(progressOn(saved, friday, 1).every((row) => row.complete));
 
-  await assert.rejects(writeSubmission(db, ownerId, "telegram", "19", [
-    event(walk, 20, monday), { ...event(stretch, 5, monday), quantityMilli: 0 },
-  ], now), /CHECK constraint failed/);
+  for (const invalid of [
+    { date: "2026-13-99" }, { timezone: "Not/AZone" }, { quantityMilli: 0 }, { occurredAt: 1.5 },
+  ]) {
+    await assert.rejects(writeSubmission(db, ownerId, "telegram", "19", [
+      event(walk, 20, monday), { ...event(stretch, 5, monday), ...invalid },
+    ], now), InputError);
+  }
   assert.equal((await trackerData(db, ownerId)).logs.length, 2);
+  assert.equal(await db.prepare("SELECT 1 FROM submissions WHERE source_key = '19'").first(), null);
+
+  await db.prepare(`
+    CREATE TRIGGER reject_second_log BEFORE INSERT ON habit_logs
+    WHEN NEW.event_index = 1 BEGIN SELECT RAISE(ABORT, 'test insert failure'); END
+  `).run();
+  await assert.rejects(writeSubmission(db, ownerId, "telegram", "19", events, now), /test insert failure/);
+  await db.prepare("DROP TRIGGER reject_second_log").run();
+  assert.equal((await trackerData(db, ownerId)).logs.length, 2);
+  assert.equal(await db.prepare("SELECT 1 FROM submissions WHERE source_key = '19'").first(), null);
 
   const walkHabit = saved.habits.find((habit) => habit.id === walk)!;
   assert.equal(currentStreak(saved, walkHabit, monday, 1), 1);
@@ -57,12 +71,17 @@ test("D1 schema upgrades with data and accepts a two-habit receipt exactly once"
   const fridayWalk = saved.logs.find((log) => log.habit_id === walk)!;
   await correctLog(db, ownerId, fridayWalk.id, 12, friday, monday);
   await archiveHabit(db, ownerId, walk, monday);
+  await assert.rejects(correctLog(db, ownerId, fridayWalk.id, 12, monday, monday), /when the habit was active/);
+  const mondayWalk = completed.logs.find((log) => log.habit_id === walk && log.credited_on === monday)!;
+  await correctLog(db, ownerId, mondayWalk.id, 10, monday, monday);
+  await assert.rejects(correctLog(db, "2", mondayWalk.id, 15, monday, monday), /unavailable/);
   await assert.rejects(writeSubmission(db, ownerId, "dashboard", "after-archive", [event(walk, 1, monday)], now),
     /no longer available/);
 
   const archived = await trackerData(db, ownerId);
   assert.ok(archived.habits.some((habit) => habit.id === walk && habit.archived_on === monday));
   assert.equal(archived.logs.length, 4);
+  assert.equal(archived.logs.find((log) => log.id === mondayWalk.id)?.quantity_milli, 10_000);
   assert.equal(progressOn(archived, friday, 1).find((row) => row.habit.id === walk)?.total, 12_000);
   assert.equal(progressOn(archived, monday, 1).some((row) => row.habit.id === walk), false);
   const day = weekReport(archived, friday, monday, 1).find((day) => day.date === friday);

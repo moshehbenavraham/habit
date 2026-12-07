@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { withDeadline } from "../src/worker/ai-timeout.ts";
 import { readOwner, saveHabit, startOwner, trackerData } from "../src/worker/data.ts";
 import type { Env } from "../src/worker/index.ts";
 import { languageConsent, processLanguage, queueLanguage } from "../src/worker/language-jobs.ts";
+import { telegramWebhook } from "../src/worker/telegram.ts";
 import { saveClockPreferences } from "../src/worker/schedules.ts";
 import { transcribeVoice, VOICE_MODEL, voiceFileId } from "../src/worker/voice.ts";
-import { ownerId, testDatabase, token } from "./fixture.ts";
+import { ownerId, telegramUpdate, testDatabase, token, webhookSecret } from "./fixture.ts";
 
 const now = Date.parse("2026-12-07T16:00:00Z");
 const timezone = "Asia/Jerusalem";
@@ -14,7 +16,8 @@ test("bounded voice download checks consent before uploading and rejects oversiz
   assert.throws(() => voiceFileId({ file_id: "voice-1", duration: 31, file_size: 32 }), /30 seconds/);
   assert.throws(() => voiceFileId({ file_id: "voice-1", duration: 7, file_size: 300_000 }), /256 KiB/);
   let inference = 0;
-  const ai = { run: async (_model: string, params: { audio: string }) => {
+  const ai = { run: async (_model: string, params: { audio: string }, options?: { signal: AbortSignal }) => {
+    assert.ok(options?.signal instanceof AbortSignal);
     inference++;
     assert.equal(params.audio, "T2dnUw==");
     return { text: "Yesterday I walked twenty minutes." };
@@ -24,9 +27,20 @@ test("bounded voice download checks consent before uploading and rejects oversiz
     : new Response("OggS");
   await assert.rejects(transcribeVoice(ai, token, "voice-1", async () => false, download), /AI logging is off/);
   assert.equal(inference, 0);
+  const oversized: typeof fetch = async (url) => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "voice/sample.oga", file_size: 4 } })
+    : new Response(new Uint8Array(256 * 1024 + 1));
+  await assert.rejects(transcribeVoice(ai, token, "voice-1", async () => true, oversized), /256 KiB/);
+  assert.equal(inference, 0);
   assert.equal(await transcribeVoice(ai, token, "voice-1", async () => true, download),
     "Yesterday I walked twenty minutes.");
   assert.equal(inference, 1);
+  let signal: AbortSignal | undefined;
+  await assert.rejects(withDeadline((pendingSignal) => {
+    signal = pendingSignal;
+    return new Promise<never>(() => {});
+  }, 1), /model_timeout/);
+  assert.equal(signal?.aborted, true);
 });
 
 test("a voice receipt records the same event as typed input and purges its audio reference and transcript", async (t) => {
@@ -39,22 +53,27 @@ test("a voice receipt records the same event as typed input and purges its audio
   await languageConsent(db, ownerId, true);
   assert.equal(await queueLanguage(db, ownerId, "70", null, timezone, now, now, "voice-1"), false);
   await languageConsent(db, ownerId, true, true);
+  await languageConsent(db, ownerId, true);
+  assert.equal((await readOwner(db, ownerId))?.ai_voice, 1);
   assert.equal(await queueLanguage(db, ownerId, "70", null, timezone, now, now, "voice-1"), true);
   assert.equal(await queueLanguage(db, ownerId, "70", null, timezone, now, now, "voice-1"), false);
 
   let voiceCalls = 0;
+  let transcript = "Yesterday I walked twenty minutes.";
+  let evidence = "walked twenty minutes";
   const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token, AI: {
-    run: async (model: string, input: { messages?: { content: string }[]; audio?: string }) => {
+    run: async (model: string, input: { messages?: { content: string }[]; audio?: string }, options?: { signal: AbortSignal }) => {
+      assert.ok(options?.signal instanceof AbortSignal);
       if (model === VOICE_MODEL) {
         voiceCalls++;
         assert.equal(input.audio, "T2dnUw==");
-        return { text: "Yesterday I walked twenty minutes." };
+        return { text: transcript };
       }
       const details = JSON.parse(input.messages![1].content);
-      assert.equal(details.text, "Yesterday I walked twenty minutes.");
+      assert.equal(details.text, transcript);
       return { choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
         status: "events", events: [{ habitId: walk, unit: "minutes", quantity: 20, date: "2026-12-06",
-          evidence: "walked twenty minutes" }],
+          evidence }],
       }) } }] };
     },
   } } as unknown as Env;
@@ -62,7 +81,8 @@ test("a voice receipt records the same event as typed input and purges its audio
   const transport: typeof fetch = async (url) => String(url).endsWith("getFile")
     ? Response.json({ ok: true, result: { file_path: "voice/sample.oga" } })
     : new Response("OggS");
-  const readVoice: typeof transcribeVoice = (ai, key, fileId, consent) => transcribeVoice(ai, key, fileId, consent, transport);
+  const readVoice: typeof transcribeVoice = (ai, key, fileId, consent, _request, signal) =>
+    transcribeVoice(ai, key, fileId, consent, transport, signal);
   await processLanguage(env, ownerId, "70", now, deliver, readVoice);
   await queueLanguage(db, ownerId, "71", "Yesterday I walked twenty minutes.", timezone, now, now);
   await processLanguage(env, ownerId, "71", now, deliver, readVoice);
@@ -75,9 +95,42 @@ test("a voice receipt records the same event as typed input and purges its audio
   ).bind(ownerId).first();
   assert.deepEqual(entry, { text: null, voice_file_id: null, answer: null, interpretation: null });
 
+  transcript = "Yesterday I walked a few minutes.";
+  evidence = "walked a few minutes";
+  await queueLanguage(db, ownerId, "73", null, timezone, now, now, "voice-3");
+  await processLanguage(env, ownerId, "73", now, deliver, readVoice);
+  assert.equal((await trackerData(db, ownerId)).logs.length, 2);
+  assert.equal(await db.prepare("SELECT state FROM language_jobs WHERE owner_id = ? AND update_id = '73'")
+    .bind(ownerId).first("state"), "clarify");
+
   await queueLanguage(db, ownerId, "72", null, timezone, now, now, "voice-2");
   await languageConsent(db, ownerId, true, false);
   assert.equal((await readOwner(db, ownerId))?.ai_logging, 1);
   await processLanguage(env, ownerId, "72", now, deliver, readVoice);
-  assert.equal(voiceCalls, 1);
+  assert.equal(voiceCalls, 2);
+});
+
+test("Telegram voice intake rejects oversized audio and queues an owner note only after both opt-ins", async (t) => {
+  const db = await testDatabase(t);
+  await startOwner(db, ownerId, ownerId);
+  await saveClockPreferences(db, ownerId, timezone, 1, now);
+  const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_WEBHOOK_SECRET: webhookSecret } as Env;
+  const note = (updateId: number, duration: number, sender = ownerId) => {
+    const update = telegramUpdate("", updateId, now, sender);
+    return telegramWebhook(new Request("https://habit.test/telegram/webhook", {
+      method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": webhookSecret },
+      body: JSON.stringify({ ...update, message: {
+        ...update.message, voice: { file_id: "voice-fixture", duration, file_size: 4 },
+      } }),
+    }), env, now);
+  };
+  await languageConsent(db, ownerId, true);
+  assert.match((await (await note(80, 3)).json() as { text: string }).text, /Enable voice check-ins/);
+  await languageConsent(db, ownerId, true, true);
+  assert.match((await (await note(81, 31)).json() as { text: string }).text, /30 seconds/);
+  assert.deepEqual(await (await note(82, 3, "23")).json(), { ok: true });
+  assert.deepEqual(await (await note(83, 3)).json(), { ok: true });
+  assert.deepEqual(await (await note(83, 3)).json(), { ok: true });
+  const { results } = await db.prepare("SELECT update_id, uses_voice, voice_file_id FROM language_jobs").all();
+  assert.deepEqual(results, [{ update_id: "83", uses_voice: 1, voice_file_id: "voice-fixture" }]);
 });
