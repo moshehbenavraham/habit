@@ -4,8 +4,9 @@
 
 ## Implementation status
 
-- Foundation branch `feature/project-foundation` adds the Worker, Vite Mini App shell, initial owner migration, and CI. Use Node 24 and `npm ci`; run `npm run check`, `npm test`, `npm run db:local`, and `npm run deploy:preview`. For a local session, copy `.dev.vars.example` to `.dev.vars` and run `npm run dev` after applying migrations. The root checkout's `.env` is reserved for rollout. The dedicated worktree uses synthetic values.
-- Next up is the data model, then the first usable slice in Phase 3. Stack each PR on its dependency. Each PR should record its local and hosted evidence.
+- [Foundation PR #1](https://github.com/moshehbenavraham/habit/pull/1) adds the Worker, Vite Mini App shell, initial owner migration, and CI. Use Node 24 and `npm ci`; run `npm run check`, `npm test`, `npm run db:local`, and `npm run deploy:preview`. For a local session, copy `.dev.vars.example` to `.dev.vars` and run `npm run dev` after applying migrations. The root checkout's `.env` is reserved for rollout. The dedicated worktree uses synthetic values.
+- Data branch `feature/habit-data` adds migration `0002`, goal revisions, manual receipts, logs and the shared calendar and progress calculations. Miniflare exercised the owner upgrade, concurrent two-event replay, transactional rollback, corrections, archives, and Jerusalem dates around both DST changes. Wrangler applied the schema locally.
+- Phase 3 is the first usable slice. Wire the shared data service to the authenticated Telegram webhook and Mini App API. Stack each PR on its dependency.
 - The Cloudflare account has a `workers.dev` subdomain. The configured bot, [@track_habitbot](https://t.me/track_habitbot), has a valid token and an empty webhook configuration. The Worker and D1 database still need provisioning. The Wrangler DB ID is a local placeholder.
 
 Manual logging and reminders must keep working when AI is unavailable.
@@ -20,13 +21,15 @@ Manual logging and reminders must keep working when AI is unavailable.
 
 ## 2. Establish the data model and rules
 
-Use integer UTC timestamps for instants, ISO local dates for credited days, and bound SQL parameters. Keep Telegram IDs lossless throughout API, application, and database boundaries. Plan these records in the first migrations:
+Use integer UTC timestamps for instants, ISO local dates for credited days, and bound SQL parameters. Keep Telegram IDs lossless throughout API, application, and database boundaries. Store quantities in integer thousandths. The first two migrations cover the tracker and manual receipts. Add AI processing metadata with Phase 4 and schedules with Phase 5.
 
 - **Owner and preferences.** Store the verified owner ID, private chat ID, IANA timezone, start of week, AI consent, and reminder preferences. Prompt for timezone at onboarding. Store the effective timezone on each log so later travel cannot move a historical check-in.
 - **Habits and goals.** Give each habit a stable ID, owner, name, canonical unit, active dates, and scheduled weekdays. Give targets an effective date, period, and quantity. Archive discontinued habits and retain prior goals so historical charts still use the target that applied then.
 - **Submissions and habit logs.** Store source, source key, processing state, accepted interpretation, and temporary retry information on the submission. Enforce uniqueness on owner, source, and source key. For chat, use the Telegram update ID within the bot’s namespace. For the dashboard, reuse a client-issued operation ID on retry. Each log has a submission ID, event index, habit ID, quantity, credited local date, timezone, and optional occurrence instant. Enforce uniqueness on submission and event index. Index logs by owner, habit, and credited date.
 - **Schedules and delivery attempts.** Store an enabled flag, reminder kind, optional habit ID, local time and recurrence, timezone, snooze-until instant, revision, and indexed `next_due_at`. Give each attempt a non-null occurrence key derived from schedule ID and the intended local period/slot. Include delivery state, attempt time, and the Telegram message ID when known. Weekly recaps use the week as their period.
 - **Integrity and correction.** Enforce references, valid quantities, receipt uniqueness, and delivery uniqueness in the database. Recheck ownership in each service operation. Use D1 transactional batches for related writes. Edit or remove a mistaken log by stable ID and recompute the affected period from logs. Distinguish two intentional entries from a retry of one entry.
+
+Weekday masks are versioned with goals. Weekly targets use cumulative progress within the selected local week through each scheduled date. The recorded quantity and credited date remain available after a habit is archived.
 
 **Pass when** a migration from an empty database and an upgrade from the previous schema both succeed with fixtures. Replay a two-habit submission concurrently, correct yesterday’s quantity, archive a habit, and verify the expected historical totals after each operation. [D1 transactional batches](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)
 
