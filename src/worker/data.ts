@@ -47,6 +47,12 @@ export function quantityMilli(value: unknown): number {
   return Math.round(value * 1000);
 }
 
+export const AFTER_DELETION = "NOT EXISTS (SELECT 1 FROM deletion_checkpoint WHERE id = 1 AND deleted_at >= ?)";
+
+export async function isAfterDeletion(db: D1Database, sentAt: number) {
+  return !!await db.prepare(`SELECT 1 WHERE ${AFTER_DELETION}`).bind(sentAt).first();
+}
+
 export function readOwner(db: D1Database, ownerId: string) {
   return db.prepare("SELECT * FROM owners WHERE id = ?").bind(ownerId).first<Owner>();
 }
@@ -54,7 +60,7 @@ export function readOwner(db: D1Database, ownerId: string) {
 export async function startOwner(db: D1Database, ownerId: string, chatId: string, sentAt = Date.now()) {
   await db.prepare(`
     INSERT INTO owners (id, chat_id) SELECT ?, ?
-    WHERE NOT EXISTS (SELECT 1 FROM deletion_checkpoint WHERE id = 1 AND deleted_at >= ?)
+    WHERE ${AFTER_DELETION}
     ON CONFLICT (id) DO UPDATE SET chat_id = excluded.chat_id, delivery_enabled = 1
     WHERE chat_id IS NOT excluded.chat_id OR delivery_enabled = 0
   `).bind(ownerId, chatId, sentAt).run();
@@ -156,7 +162,7 @@ export function logInserts(
 
 export async function writeSubmission(
   db: D1Database, ownerId: string, source: "telegram" | "dashboard", sourceKey: string,
-  events: LogEvent[], now: number, requiresConsent = false,
+  events: LogEvent[], now: number, requiresConsent = false, requestAt: number | null = null,
 ): Promise<boolean> {
   if (events.length < 1 || events.length > 8) throw new InputError("Log one to eight events at a time.");
   for (const event of events) {
@@ -177,14 +183,14 @@ export async function writeSubmission(
     db.prepare(`
       INSERT INTO submissions (id, owner_id, source, source_key, state, interpretation, created_at)
       SELECT ?, ?, ?, ?, 'accepted', ?, ?
-      WHERE (? = 0 OR EXISTS (${eligibleJob})) AND NOT EXISTS (
+      WHERE ${AFTER_DELETION} AND (? = 0 OR EXISTS (${eligibleJob})) AND NOT EXISTS (
         SELECT 1 FROM json_each(?) AS event
         LEFT JOIN habits h ON h.id = json_extract(event.value, '$.habitId') AND h.owner_id = ?
         WHERE h.id IS NULL OR h.active_from > json_extract(event.value, '$.date')
           OR h.archived_on <= json_extract(event.value, '$.date')
       )
       ON CONFLICT (owner_id, source, source_key) DO NOTHING
-    `).bind(id, ownerId, source, sourceKey, interpretation, now, Number(requiresConsent), ownerId,
+    `).bind(id, ownerId, source, sourceKey, interpretation, now, requestAt, Number(requiresConsent), ownerId,
       sourceKey, now, interpretation, ownerId),
     ...logInserts(db, ownerId, id, events),
     db.prepare("UPDATE submissions SET state = 'complete' WHERE owner_id = ? AND id = ?").bind(ownerId, id),
@@ -193,7 +199,7 @@ export async function writeSubmission(
   const existing = await db.prepare(
     "SELECT 1 FROM submissions WHERE owner_id = ? AND source = ? AND source_key = ?",
   ).bind(ownerId, source, sourceKey).first();
-  if (existing) return false;
+  if (existing || (requestAt !== null && !await isAfterDeletion(db, requestAt))) return false;
   if (requiresConsent && !await db.prepare(eligibleJob).bind(ownerId, sourceKey, now).first()) {
     throw new InputError("AI logging is no longer authorized for this entry.");
   }

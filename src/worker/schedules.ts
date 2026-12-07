@@ -2,7 +2,7 @@ import { isTimezone } from "../domain/calendar.ts";
 import type { Owner } from "../domain/habits.ts";
 import { nextOccurrence } from "../domain/scheduling.ts";
 import type { Schedule } from "../domain/scheduling.ts";
-import { InputError, readOwner } from "./data.ts";
+import { AFTER_DELETION, InputError, isAfterDeletion, readOwner } from "./data.ts";
 
 const MAX_SCHEDULES = 20;
 const SNOOZE_MS = 15 * 60_000;
@@ -117,7 +117,8 @@ export async function controlSchedule(
 }
 
 export async function saveClockPreferences(
-  db: D1Database, ownerId: string, timezone: unknown, startsOn: unknown, now: number, telegramUpdate?: number,
+  db: D1Database, ownerId: string, timezone: unknown, startsOn: unknown, now: number,
+  telegramUpdate?: { id: number; sentAt: number },
 ) {
   if (!isTimezone(timezone)) throw new InputError("Enter an IANA timezone such as Asia/Jerusalem.");
   if (telegramUpdate === undefined && startsOn !== 0 && startsOn !== 1) {
@@ -129,7 +130,7 @@ export async function saveClockPreferences(
   const changed = owner.timezone !== timezone || owner.week_starts_on !== weekStart;
   if (!changed && telegramUpdate === undefined) return true;
 
-  const sourceKey = telegramUpdate === undefined ? null : `timezone:${telegramUpdate}`;
+  const sourceKey = telegramUpdate ? `timezone:${telegramUpdate.id}` : null;
   const receiptId = sourceKey ? crypto.randomUUID() : null;
   const schedules = changed ? await readSchedules(db, ownerId) : [];
   const upcoming = schedules.map((schedule) => {
@@ -149,15 +150,16 @@ export async function saveClockPreferences(
         AND changes() = 1
     `).bind(timezone, JSON.stringify(upcoming), ownerId),
   ];
-  if (sourceKey) {
+  if (telegramUpdate) {
     statements.unshift(db.prepare(`
       INSERT INTO submissions (id, owner_id, source, source_key, state, interpretation, created_at)
-      SELECT ?, id, 'telegram', ?, 'complete', '[]', ? FROM owners WHERE id = ? AND schedule_revision = ?
+      SELECT ?, id, 'telegram', ?, 'complete', '[]', ? FROM owners WHERE id = ? AND schedule_revision = ? AND ${AFTER_DELETION}
       ON CONFLICT (owner_id, source, source_key) DO NOTHING
-    `).bind(receiptId, sourceKey, now, ownerId, owner.schedule_revision));
+    `).bind(receiptId, sourceKey, now, ownerId, owner.schedule_revision, telegramUpdate.sentAt));
   }
   const [result] = await db.batch(statements);
   if (result.meta.changes === 1) return true;
+  if (telegramUpdate && !await isAfterDeletion(db, telegramUpdate.sentAt)) return false;
   if (sourceKey && await db.prepare(`
     SELECT 1 FROM submissions WHERE owner_id = ? AND source = 'telegram' AND source_key = ?
   `).bind(ownerId, sourceKey).first()) return false;

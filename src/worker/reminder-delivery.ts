@@ -170,7 +170,7 @@ async function sendAttempt(
   const claimed = { ...attempt, state: "sending" as const, ready_at: now + MINUTE };
 
   const coaching = report && owner.ai_coaching
-    ? await coachingFor(db, env.AI, owner.id, attempt.occurrence_key, report.text, report.goals)
+    ? await coachingFor(db, env.AI, owner.id, attempt.occurrence_key, report.text, report.goals, now)
     : null;
   const finalText = schedule.kind === "habit"
     ? await habitMessage(db, owner, attempt, schedule.habit_id!)

@@ -2,7 +2,7 @@ import { withDeadline } from "./ai-timeout.ts";
 import { record } from "./http.ts";
 import { sendTelegram } from "./bot-api.ts";
 import { transcribeVoice } from "./voice.ts";
-import { InputError, readOwner, trackerData, writeSubmission } from "./data.ts";
+import { AFTER_DELETION, InputError, readOwner, trackerData, writeSubmission } from "./data.ts";
 import type { LogEvent } from "./data.ts";
 import type { Env } from "./index.ts";
 import { INPUT_LIMIT, interpretLog } from "./language-model.ts";
@@ -54,15 +54,15 @@ export async function queueLanguage(
     INSERT INTO language_jobs
       (owner_id, update_id, original_at, timezone, text, voice_file_id, uses_voice, state, available_at, expires_at)
     SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ? FROM owners
-    WHERE id = ? AND ai_logging = 1 AND (? = 0 OR ai_voice = 1)
+    WHERE id = ? AND ai_logging = 1 AND (? = 0 OR ai_voice = 1) AND ${AFTER_DELETION}
     ON CONFLICT (owner_id, update_id) DO NOTHING
   `).bind(ownerId, updateId, originalAt, timezone, text, voiceId, Number(!!voiceId),
-    now, now + RETENTION_MS, ownerId, Number(!!voiceId)).run();
+    now, now + RETENTION_MS, ownerId, Number(!!voiceId), originalAt).run();
   return result.meta.changes === 1;
 }
 
 export async function answerLanguage(
-  db: D1Database, ownerId: string, updateId: string, answerId: string, answer: string, now: number,
+  db: D1Database, ownerId: string, updateId: string, answerId: string, answer: string, now: number, sentAt = now,
 ) {
   if (!answer || answer.length > INPUT_LIMIT) throw new InputError("Send a short reply with the amount and its unit.");
   const result = await db.prepare(`
@@ -70,8 +70,8 @@ export async function answerLanguage(
       interpretation = NULL
     WHERE owner_id = ? AND update_id = ? AND state = 'clarify' AND answer_id IS NULL AND expires_at > ?
       AND EXISTS (SELECT 1 FROM owners WHERE id = ? AND ai_logging = 1)
-      AND NOT EXISTS (SELECT 1 FROM language_jobs WHERE owner_id = ? AND answer_id = ?)
-  `).bind(answer, answerId, now, ownerId, updateId, now, ownerId, ownerId, answerId).run();
+      AND NOT EXISTS (SELECT 1 FROM language_jobs WHERE owner_id = ? AND answer_id = ?) AND ${AFTER_DELETION}
+  `).bind(answer, answerId, now, ownerId, updateId, now, ownerId, ownerId, answerId, sentAt).run();
   return result.meta.changes === 1;
 }
 

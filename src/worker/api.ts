@@ -1,7 +1,7 @@
 import { localDate } from "../domain/calendar.ts";
 import { verifyInitData } from "./auth.ts";
 import {
-  archiveHabit, correctLog, InputError, quantityMilli, readOwner, removeLog, saveHabit,
+  archiveHabit, correctLog, InputError, isAfterDeletion, quantityMilli, readOwner, removeLog, saveHabit,
   trackerData, validateLog, writeSubmission,
 } from "./data.ts";
 import { json, jsonObject } from "./http.ts";
@@ -29,14 +29,18 @@ async function savedOperation(db: D1Database, ownerId: string, operationId: stri
 }
 
 export async function dashboardApi(request: Request, env: Env, path: string, now: number) {
+  const enteredAt = Date.now();
   const raw = request.headers.get("X-Telegram-Init-Data") ?? "";
   if (!env.TELEGRAM_OWNER_ID) return json({ error: "Owner setup is pending." }, 403);
-  const id = await verifyInitData(raw, env.TELEGRAM_BOT_TOKEN ?? "", now);
-  if (!id) return json({ error: "Reopen the Mini App from Telegram to continue." }, 401);
+  const session = await verifyInitData(raw, env.TELEGRAM_BOT_TOKEN ?? "", now);
+  const reopen = () => json({ error: "Reopen the Mini App from Telegram to continue." }, 401);
+  if (!session) return reopen();
+  const { id, issuedAt } = session;
   if (id !== env.TELEGRAM_OWNER_ID) return json({ error: "This tracker is private." }, 403);
 
   const owner = await readOwner(env.DB, id);
   if (!owner?.chat_id) return json({ error: "Send /start to the bot, then reopen the Mini App." }, 409);
+  if (!await isAfterDeletion(env.DB, issuedAt)) return reopen();
   const today = owner.timezone ? localDate(now, owner.timezone) : null;
   const { method } = request;
 
@@ -71,8 +75,9 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
 
   if (method === "DELETE" && path === "/api/data") {
     const body = await jsonObject(request);
-    await deleteOwnerData(env.DB, id, body.confirmation, now);
-    return json({ deleted: true });
+    const deletedAt = now + Math.max(0, Date.now() - enteredAt);
+    const deleted = await deleteOwnerData(env.DB, id, body.confirmation, deletedAt, issuedAt);
+    return deleted ? json({ deleted: true }) : reopen();
   }
 
   if (method === "PUT" && path === "/api/coaching") {
@@ -118,8 +123,9 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
     const event = validateLog(habits, {
       habitId, quantity, date: creditedOn, timezone: owner.timezone, occurredAt: creditedOn === today ? now : null,
     }, today);
-    const accepted = await writeSubmission(env.DB, id, "dashboard", operationId, [event], now);
+    const accepted = await writeSubmission(env.DB, id, "dashboard", operationId, [event], now, false, issuedAt);
     if (accepted) return json({ saved: true }, 201);
+    if (!await isAfterDeletion(env.DB, issuedAt)) return reopen();
     return (await savedOperation(env.DB, id, operationId, habitId, quantity, date)) ??
       json({ error: "Temporarily unavailable. Retry shortly." }, 503);
   }

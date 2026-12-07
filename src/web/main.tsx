@@ -315,7 +315,7 @@ function App() {
       setData(null);
       setLoading(false);
       setError("");
-      setNotice("Tracker data deleted. Send /start to set up the tracker again.");
+      setNotice("Tracker data deleted. Send /start, then reopen the Mini App to set it up again.");
       return;
     }
     setNotice("Saved.");
