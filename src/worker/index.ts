@@ -13,12 +13,16 @@ export interface Env {
   TELEGRAM_WEBHOOK_SECRET?: string;
   TELEGRAM_OWNER_ID?: string;
   REMINDER_DELIVERY_PAUSED?: string;
+  MAINTENANCE_MODE?: string;
 }
 
 export default {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
     try {
+      if (env.MAINTENANCE_MODE === "true" && (pathname === "/telegram/webhook" || pathname.startsWith("/api/"))) {
+        return json({ error: "The tracker is temporarily in maintenance." }, 503);
+      }
       if (pathname === "/telegram/webhook") return await telegramWebhook(request, env, Date.now(), ctx);
       if (pathname.startsWith("/api/")) return await dashboardApi(request, env, pathname, Date.now());
       if (pathname === "/api") return json({ error: "Not found" }, 404);
@@ -30,6 +34,7 @@ export default {
     }
   },
   async scheduled(_event: ScheduledController, env: Env) {
+    if (env.MAINTENANCE_MODE === "true") return;
     const now = Date.now();
     await Promise.all([recoverLanguage(env, now), runReminders(env, now)]);
   },

@@ -1,7 +1,7 @@
 import { withDeadline } from "./ai-timeout.ts";
 import { sendTelegram } from "./bot-api.ts";
 import { transcribeVoice } from "./voice.ts";
-import { InputError, readOwner, trackerData, writeSubmission } from "./data.ts";
+import { InputError, readHabits, readOwner, writeSubmission } from "./data.ts";
 import type { LogEvent } from "./data.ts";
 import type { Env } from "./index.ts";
 import { INPUT_LIMIT, interpretLog } from "./language-model.ts";
@@ -105,7 +105,7 @@ export async function processLanguage(
       if (expired && await closeJob(db, expired)) await notify(`AI logging was interrupted. ${MANUAL}`);
       return;
     }
-    const { habits } = await trackerData(db, ownerId);
+    const habits = await readHabits(db, ownerId);
     const lease = job.available_at;
     const hasConsent = async () => !!await db.prepare(`
       SELECT 1 FROM language_jobs j JOIN owners o ON o.id = j.owner_id
@@ -186,13 +186,16 @@ export async function processLanguage(
 export async function recoverLanguage(env: Env, now: number) {
   const ownerId = env.TELEGRAM_OWNER_ID;
   if (!ownerId) return;
-  await env.DB.prepare(`
-    UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL
-    WHERE owner_id = ? AND state <> 'finished' AND expires_at <= ?
-  `).bind(ownerId, now).run();
-  const { results } = await env.DB.prepare(`
-    SELECT update_id FROM language_jobs WHERE owner_id = ? AND state IN ('pending', 'working', 'accepted')
-      AND available_at <= ? ORDER BY available_at LIMIT 2
-  `).bind(ownerId, now).all<{ update_id: string }>();
-  await Promise.all(results.map(({ update_id }) => processLanguage(env, ownerId, update_id, now)));
+  const [expired, ready] = await env.DB.batch<{ update_id: string }>([
+    env.DB.prepare(`
+      UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL
+      WHERE owner_id = ? AND state <> 'finished' AND expires_at <= ?
+    `).bind(ownerId, now),
+    env.DB.prepare(`
+      SELECT update_id FROM language_jobs WHERE owner_id = ? AND state IN ('pending', 'working', 'accepted')
+        AND available_at <= ? ORDER BY available_at LIMIT 2
+    `).bind(ownerId, now),
+  ]);
+  if (expired.meta.changes) console.log("language_receipts_expired", expired.meta.changes);
+  await Promise.all(ready.results.map(({ update_id }) => processLanguage(env, ownerId, update_id, now)));
 }

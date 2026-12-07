@@ -1,7 +1,7 @@
 import { localDate } from "../domain/calendar.ts";
 import { verifyInitData } from "./auth.ts";
 import {
-  archiveHabit, correctLog, InputError, readOwner, removeLog, saveHabit,
+  archiveHabit, correctLog, InputError, readHabits, readOwner, removeLog, saveHabit,
   trackerData, validateLog, writeSubmission,
 } from "./data.ts";
 import { json, jsonObject } from "./http.ts";
@@ -98,7 +98,7 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
       "SELECT 1 FROM submissions WHERE owner_id = ? AND source = 'dashboard' AND source_key = ?",
     ).bind(id, operationId).first();
     if (saved) return json({ saved: true });
-    const { habits } = await trackerData(env.DB, id);
+    const habits = await readHabits(env.DB, id);
     const event = validateLog(habits, {
       habitId, quantity, date, timezone: owner.timezone, occurredAt: date === today ? now : null,
     }, today);

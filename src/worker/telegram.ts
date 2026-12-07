@@ -1,8 +1,8 @@
-import { localDate } from "../domain/calendar.ts";
+import { localDate, weekStart } from "../domain/calendar.ts";
 import { progressOn } from "../domain/habits.ts";
 import { sameSecret, telegramId } from "./auth.ts";
 import {
-  InputError, readOwner, startOwner, trackerData, validateLog, writeSubmission,
+  InputError, readHabits, readOwner, startOwner, trackerData, validateLog, writeSubmission,
 } from "./data.ts";
 import { json, jsonObject, record } from "./http.ts";
 import type { Env } from "./index.ts";
@@ -84,15 +84,15 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
       return json({ ok: true });
     }
     const today = localDate(now, owner.timezone);
-    const data = await trackerData(env.DB, userId);
-
     if (action === "habits") {
-      const names = data.habits.filter((habit) => habit.archived_on === null).map((habit) => habit.name);
+      const habits = await readHabits(env.DB, userId);
+      const names = habits.filter((habit) => habit.archived_on === null).map((habit) => habit.name);
       return reply(chatId, names.length
         ? `${names.join("\n").slice(0, 3800)}\n\nExample /log 12 Walk`
         : "Create your first habit in the dashboard.");
     }
     if (action === "today") {
+      const data = await trackerData(env.DB, userId, weekStart(today, owner.week_starts_on), today);
       const rows = progressOn(data, today, owner.week_starts_on).filter((row) => row.scheduled);
       return reply(chatId, rows.length
         ? rows.map(({ habit, goal, total, complete }) =>
@@ -108,11 +108,12 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
     const entry = /^(\d+(?:\.\d+)?)\s+(.+?)(?:\s+@(\d{4}-\d{2}-\d{2}))?$/.exec(args);
     if (!entry) return reply(chatId, "Use /log 12 Walk or /log 12 Walk @2026-12-06.");
     const [, quantity, name, explicitDate] = entry;
-    const habit = data.habits.find((habit) => habit.name.toLowerCase() === name.normalize("NFKC").toLowerCase() &&
+    const habits = await readHabits(env.DB, userId);
+    const habit = habits.find((habit) => habit.name.toLowerCase() === name.normalize("NFKC").toLowerCase() &&
       (!habit.archived_on || (explicitDate && explicitDate < habit.archived_on)));
     if (!habit) return reply(chatId, "Habit unavailable. Use /habits to see your active habits.");
     const occurredAt = date * 1000;
-    const event = validateLog(data.habits, {
+    const event = validateLog(habits, {
       habitId: habit.id, quantity: Number(quantity),
       date: explicitDate ?? localDate(occurredAt, owner.timezone), timezone: owner.timezone,
       occurredAt: explicitDate ? null : occurredAt,
