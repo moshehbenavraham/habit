@@ -1,18 +1,183 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import worker from "../src/worker/index.ts";
+import { dashboardApi } from "../src/worker/api.ts";
+import { archiveHabit, saveHabit, savePreferences, startOwner } from "../src/worker/data.ts";
+import { telegramWebhook } from "../src/worker/telegram.ts";
 import type { Env } from "../src/worker/index.ts";
+import { ownerId, signInitData, telegramUpdate, testDatabase, token, webhookSecret } from "./fixture.ts";
 
-const env = {
+const shell = {
   ASSETS: { fetch: () => Promise.resolve(new Response("Mini App")) },
 } as unknown as Env;
 
 test("reserved paths reach the Worker and other paths can use assets", async () => {
-  for (const path of ["/api", "/api/unknown", "/telegram/webhook"]) {
-    const result = await worker.fetch(new Request(new URL(path, "https://habit.test")), env);
-    assert.equal(result.status, 404);
-    assert.deepEqual(await result.json(), { error: "Not found" });
+  for (const [path, status] of [["/api", 404], ["/api/unknown", 403], ["/telegram/webhook", 405]] as const) {
+    const result = await worker.fetch(new Request(new URL(path, "https://habit.test")), shell);
+    assert.equal(result.status, status);
+    assert.equal(result.headers.get("Content-Type"), "application/json");
   }
-  const asset = await worker.fetch(new Request("https://habit.test/history"), env);
+  const asset = await worker.fetch(new Request("https://habit.test/history"), shell);
   assert.equal(await asset.text(), "Mini App");
+});
+
+test("authentication happens before touching database bindings", async () => {
+  const now = Date.now();
+  const env = { ...shell, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token };
+  const valid = signInitData(now);
+  for (const [raw, status] of [
+    ["", 401],
+    [valid.replace("Test+Owner", "Other+Owner"), 401],
+    [valid + "&auth_date=123", 401],
+    [signInitData(now - 3_601_000), 401],
+    [signInitData(now, "102"), 403],
+  ] as const) {
+    const result = await worker.fetch(new Request("https://habit.test/api/dashboard", {
+      headers: { "X-Telegram-Init-Data": raw },
+    }), env);
+    assert.equal(result.status, status);
+  }
+});
+
+test("Telegram and Mini App share entries, preserve ownership, and deduplicate retries", async (t) => {
+  const db = await testDatabase(t);
+  const env = {
+    ...shell, DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_WEBHOOK_SECRET: webhookSecret, TELEGRAM_BOT_TOKEN: token,
+  };
+  const now = Date.now();
+  const web = (path: string, method = "GET", data?: unknown, id = ownerId) => worker.fetch(
+    new Request(new URL("/api/" + path, "https://habit.test"), {
+      method, headers: { "X-Telegram-Init-Data": signInitData(now, id) },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    }), env);
+  const bot = (text: string, id: number, sender = ownerId, type = "private", secret = webhookSecret) =>
+    worker.fetch(new Request("https://habit.test/telegram/webhook", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": secret },
+      body: JSON.stringify(telegramUpdate(text, id, now, sender, type)),
+    }), env);
+
+  assert.equal((await web("dashboard")).status, 409);
+  assert.equal((await bot("/start", 1, ownerId, "private", "wrong")).status, 401);
+  assert.deepEqual(await (await bot("/start", 2, ownerId, "group")).json(), { ok: true });
+  assert.deepEqual(await (await bot("/start", 3, "23")).json(), { ok: true });
+  assert.equal((await web("dashboard")).status, 409);
+  assert.match((await (await bot("/start", 4)).json() as { text: string }).text, /timezone/);
+  assert.equal((await web("preferences", "PUT", { timezone: "Asia/Jerusalem", weekStartsOn: 1 })).status, 200);
+  const created = await web("habits", "POST", {
+    name: "Walk", unit: "minutes", target: 20, period: "day", weekdays: 127,
+  });
+  assert.equal(created.status, 201);
+  const { id } = await created.json() as { id: string };
+  assert.match((await (await bot("/log 12 Walk", 5)).json() as { text: string }).text, /Logged 12/);
+  assert.deepEqual(await (await bot("/log 12 Walk", 5)).json(), { ok: true });
+  const first = await (await web("dashboard")).json() as { today: string; logs: unknown[] };
+  assert.equal(first.logs.length, 1);
+  const payload = { habitId: id, quantity: 8, date: first.today, operationId: crypto.randomUUID() };
+  assert.equal((await web("logs", "POST", payload)).status, 201);
+  assert.equal((await web("logs", "POST", payload)).status, 200);
+  assert.equal((await web("logs", "POST", { ...payload, operationId: crypto.randomUUID() }, "23")).status, 403);
+  assert.match((await (await bot("/today", 6)).json() as { text: string }).text, /✓ Walk · 20\/20/);
+  const reloaded = await (await web("dashboard")).json() as {
+    logs: { id: string; quantity_milli: number }[];
+  };
+  assert.equal(reloaded.logs.length, 2);
+  const correction = reloaded.logs.find((log) => log.quantity_milli === 8_000)!;
+  assert.equal((await web("logs/" + correction.id, "PUT", { quantity: 4, date: first.today })).status, 200);
+  assert.match((await (await bot("/today", 7)).json() as { text: string }).text, /Walk · 16\/20/);
+  assert.match((await (await bot("/timezone Asia/Jerusalem", 8)).json() as { text: string }).text, /Timezone saved/);
+  assert.equal((await web("preferences", "PUT", { timezone: "UTC", weekStartsOn: 0 })).status, 200);
+  assert.deepEqual(await (await bot("/timezone Asia/Jerusalem", 8)).json(), { ok: true });
+  const current = async () => (await (await web("dashboard")).json() as { preferences: unknown }).preferences;
+  assert.deepEqual(await current(), { timezone: "UTC", weekStartsOn: 0 });
+  assert.match((await (await bot("/timezone Asia/Jerusalem", 9)).json() as { text: string }).text, /Timezone saved/);
+  assert.deepEqual(await current(), { timezone: "Asia/Jerusalem", weekStartsOn: 0 });
+});
+
+test("quick check-ins use the owner's current day and retries retain their original receipt", async (t) => {
+  const db = await testDatabase(t);
+  const env = { ...shell, DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token };
+  const oldDay = "2026-12-06";
+  const newDay = "2026-12-07";
+  const beforeMidnight = Date.parse("2026-12-06T21:59:59Z");
+  const afterMidnight = Date.parse("2026-12-06T22:00:01Z");
+  const initData = signInitData(beforeMidnight);
+  const web = (path: string, now: number, body?: unknown) => dashboardApi(
+    new Request("https://habit.test" + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "X-Telegram-Init-Data": initData },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    env, path, now,
+  );
+
+  await startOwner(db, ownerId, ownerId);
+  await savePreferences(db, ownerId, "Asia/Jerusalem", 1);
+  const habitId = await saveHabit(db, ownerId, oldDay, {
+    name: "Walk", unit: "minutes", period: "day", target: 20, weekdays: 127,
+  });
+  assert.equal((await (await web("/api/dashboard", beforeMidnight)).json() as { today: string }).today, oldDay);
+
+  const log = (now: number, payload: unknown) => web("/api/logs", now, payload);
+  const before = { operationId: crypto.randomUUID(), habitId, quantity: 3 };
+  const after = { operationId: crypto.randomUUID(), habitId, quantity: 4 };
+  assert.equal((await log(beforeMidnight, before)).status, 201);
+  assert.equal((await log(afterMidnight, before)).status, 200);
+  assert.equal((await log(afterMidnight, after)).status, 201);
+  assert.equal((await log(afterMidnight, { ...after, quantity: 7 })).status, 409);
+  assert.equal((await log(afterMidnight, { ...after, habitId: crypto.randomUUID() })).status, 409);
+  assert.equal((await log(afterMidnight, { ...after, date: oldDay })).status, 409);
+
+  const backdate = { operationId: crypto.randomUUID(), habitId, quantity: 8, date: oldDay };
+  assert.equal((await log(afterMidnight, backdate)).status, 201);
+  assert.equal((await log(afterMidnight, backdate)).status, 200);
+  const racing = { operationId: crypto.randomUUID(), habitId, date: oldDay };
+  const results = await Promise.all([log(afterMidnight, { ...racing, quantity: 20 }),
+    log(afterMidnight, { ...racing, quantity: 30 })]);
+  assert.deepEqual(results.map(({ status }) => status).sort(), [201, 409]);
+  const winner = results[0].status === 201 ? 20_000 : 30_000;
+  const { today, logs } = await (await web("/api/dashboard", afterMidnight)).json() as {
+    today: string; logs: { credited_on: string; quantity_milli: number }[];
+  };
+  assert.equal(today, newDay);
+  assert.deepEqual(logs.map((row) => [row.credited_on, row.quantity_milli]).sort(), [
+    [oldDay, 3_000], [oldDay, 8_000], [oldDay, winner], [newDay, 4_000],
+  ].sort());
+});
+
+test("Telegram resolves reused habit names on the credited day", async (t) => {
+  const db = await testDatabase(t);
+  const env = { ...shell, DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_WEBHOOK_SECRET: webhookSecret };
+  const oldDay = "2026-12-06";
+  const newDay = "2026-12-07";
+  const now = Date.parse("2026-12-07T08:00:00Z");
+  const oldMessage = Date.parse("2026-12-06T21:00:00Z");
+  await startOwner(db, ownerId, ownerId);
+  await savePreferences(db, ownerId, "Asia/Jerusalem", 1);
+  const habit = { name: "Walk", unit: "minutes", period: "day", target: 20, weekdays: 127 };
+  const oldId = await saveHabit(db, ownerId, oldDay, habit);
+  await archiveHabit(db, ownerId, oldId, newDay);
+  const newId = await saveHabit(db, ownerId, newDay, habit);
+
+  const log = (text: string, id: number, sentAt: number) => telegramWebhook(
+    new Request("https://habit.test/telegram/webhook", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": webhookSecret },
+      body: JSON.stringify(telegramUpdate(text, id, sentAt)),
+    }),
+    env, now,
+  );
+  for (const [text, id, sentAt] of [
+    ["/log 2 Walk", 1, oldMessage], ["/log 3 Walk @2026-12-06", 2, now], ["/log 4 Walk", 3, now],
+  ] as const) {
+    assert.match((await (await log(text, id, sentAt)).json() as { text: string }).text, /^Logged/);
+  }
+  const { results } = await db.prepare(
+    "SELECT habit_id, credited_on, quantity_milli FROM habit_logs ORDER BY quantity_milli",
+  ).all();
+  assert.deepEqual(results, [
+    { habit_id: oldId, credited_on: oldDay, quantity_milli: 2_000 },
+    { habit_id: oldId, credited_on: oldDay, quantity_milli: 3_000 },
+    { habit_id: newId, credited_on: newDay, quantity_milli: 4_000 },
+  ]);
 });

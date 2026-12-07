@@ -1,9 +1,349 @@
+import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import type { FormEvent, ReactNode } from "react";
+import { addDays, weekStart } from "../domain/calendar.ts";
+import { currentStreak, goalOn, progressOn, weekReport } from "../domain/habits.ts";
+import type { Goal, Habit, HabitLog } from "../domain/habits.ts";
+import { api, telegram } from "./client.ts";
+import type { Dashboard } from "./client.ts";
 import "./styles.css";
 
-createRoot(document.getElementById("root")!).render(
-  <main className="mx-auto max-w-lg p-6">
-    <h1 className="text-2xl font-semibold">Habit Tracker</h1>
-    <p className="mt-2">Owner access will be available through Telegram.</p>
-  </main>,
-);
+const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const tabs = ["Today", "Habits", "History"] as const;
+const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+const longDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", dateStyle: "full" });
+const shortDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
+type Mutate = (path: string, method: string, body?: unknown) => Promise<void>;
+
+function message(error: unknown) {
+  return error instanceof Error ? error.message : "Something went wrong.";
+}
+
+function value(milli: number) {
+  return amount.format(milli / 1000);
+}
+
+function ActionForm({ action, children, className }: {
+  action: (data: FormData) => Promise<void>;
+  children: ReactNode;
+  className?: string;
+}) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const data = new FormData(event.currentTarget);
+    setBusy(true);
+    setError("");
+    try {
+      await action(data);
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form onSubmit={submit} className={className} aria-busy={busy}>
+    <fieldset disabled={busy}>{children}</fieldset>
+    {error && <p className="error" role="alert">{error}</p>}
+  </form>;
+}
+
+function Progress({ total, max, label }: { total: number; max: number; label: string }) {
+  const percent = max ? Math.min(100, Math.round(total * 100 / max)) : 0;
+  return <div className="meter">
+    <progress aria-label={label} value={percent} max={100} />
+    <span>{percent}%</span>
+  </div>;
+}
+
+function CheckIn({ habit, remaining, mutate }: {
+  habit: Habit; remaining: number; mutate: Mutate;
+}) {
+  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
+  const [quantity, setQuantity] = useState("");
+  return <ActionForm action={async (form) => {
+    await mutate("logs", "POST", { operationId, habitId: habit.id, quantity: Number(form.get("quantity")) });
+    setOperationId(crypto.randomUUID());
+    setQuantity("");
+  }}>
+    <div className="log-form">
+      <input aria-label={`Amount for ${habit.name}`} type="number" name="quantity" min="0.001" max="1000000"
+        step="0.001" value={quantity} placeholder={remaining > 0 ? String(remaining / 1000) : "Amount"}
+        onChange={(event) => setQuantity(event.target.value)} required />
+      <span className="unit">{habit.unit}</span>
+      <button className="primary" type="submit">Log</button>
+    </div>
+  </ActionForm>;
+}
+
+function Today({ data, today, mutate, showHabits }: {
+  data: Dashboard; today: string; mutate: Mutate; showHabits: () => void;
+}) {
+  const scheduled = progressOn(data, today, data.preferences.weekStartsOn).filter((row) => row.scheduled);
+  const completed = scheduled.filter((row) => row.complete).length;
+  return <>
+    <h1>Today</h1>
+    <p className="subtitle">{longDate.format(new Date(today))}</p>
+    {scheduled.length === 0 ? <div className="card">
+      <p>No habits are scheduled today.</p>
+      <button className="outline" onClick={showHabits}>Manage habits</button>
+    </div> : <>
+      <section className="card summary">
+        <strong>{completed} of {scheduled.length} complete</strong>
+        <Progress total={completed} max={scheduled.length} label="Today’s completion" />
+      </section>
+      {scheduled.map(({ habit, goal, total, complete }) => <section className="card" key={habit.id}>
+        <div className="row">
+          <h2>{habit.name}</h2>
+          <span className="habit-status">{complete ? "✓ Complete" : "Due"}</span>
+        </div>
+        <p><strong>{value(total)}</strong> / {value(goal.target_milli)} {habit.unit}
+          {goal.period === "week" && " this week"}</p>
+        <Progress total={total} max={goal.target_milli} label={`${habit.name} progress`} />
+        <CheckIn habit={habit} remaining={goal.target_milli - total} mutate={mutate} />
+      </section>)}
+    </>}
+  </>;
+}
+
+function HabitForm({ habit, goal, close, mutate }: {
+  habit?: Habit; goal?: Goal; close: () => void; mutate: Mutate;
+}) {
+  return <ActionForm className="card editor" action={async (form) => {
+    const weekdays = form.getAll("days").reduce<number>((mask, day) => mask | (1 << Number(day)), 0);
+    await mutate(habit ? `habits/${habit.id}` : "habits", habit ? "PUT" : "POST", {
+      name: form.get("name"), unit: form.get("unit"), target: Number(form.get("target")),
+      period: form.get("period"), weekdays,
+    });
+    close();
+  }}>
+    <h2>{habit ? "Edit habit" : "New habit"}</h2>
+    <label>Name<input name="name" required maxLength={80} defaultValue={habit?.name} /></label>
+    <label>Unit<input name="unit" required maxLength={24} defaultValue={habit?.unit}
+      readOnly={!!habit} placeholder="minutes, km, or check-ins" /></label>
+    <div className="form-grid">
+      <label>Target<input name="target" type="number" required min="0.001" max="1000000" step="0.001"
+        defaultValue={goal ? goal.target_milli / 1000 : 1} /></label>
+      <label>Period<select name="period" defaultValue={goal?.period ?? "day"}>
+        <option value="day">Daily</option><option value="week">Weekly</option>
+      </select></label>
+    </div>
+    <span className="form-label">Scheduled days</span>
+    <div className="weekdays">
+      {days.map((day, index) => <label key={day}>
+        <input type="checkbox" name="days" value={index} defaultChecked={!!((goal?.weekdays ?? 127) & (1 << index))} />
+        {day}
+      </label>)}
+    </div>
+    <div className="actions"><button type="submit" className="primary">Save habit</button>
+      <button type="button" onClick={close}>Cancel</button></div>
+  </ActionForm>;
+}
+
+function Habits({ data, today, mutate }: { data: Dashboard; today: string; mutate: Mutate }) {
+  const [editor, setEditor] = useState<Habit | "new" | null>(null);
+  const active = data.habits.filter((habit) => !habit.archived_on);
+  return <>
+    <div className="row heading">
+      <h1>Habits</h1>
+      <button className="outline" onClick={() => setEditor("new")}>+ New habit</button>
+    </div>
+    {editor && <HabitForm key={editor === "new" ? "new" : editor.id}
+      habit={editor === "new" ? undefined : editor}
+      goal={editor === "new" ? undefined : goalOn(data.goals, editor.id, today)}
+      close={() => setEditor(null)} mutate={mutate} />}
+    {!active.length && !editor && <p className="card">Add a habit to set a goal and start logging.</p>}
+    {active.map((habit) => {
+      const goal = goalOn(data.goals, habit.id, today);
+      return <section className="card" key={habit.id}>
+        <h2>{habit.name}</h2>
+        {goal && <>
+          <p>Target · {value(goal.target_milli)} {habit.unit} {goal.period === "day" ? "daily" : "weekly"}</p>
+          <p className="muted">Days · {days.filter((_, day) => goal.weekdays & (1 << day)).join(", ")}</p>
+        </>}
+        <ActionForm className="divider" action={async () => {
+          if (window.confirm(`Archive ${habit.name}? Its history will remain available.`)) {
+            await mutate(`habits/${habit.id}`, "DELETE");
+            setEditor(null);
+          }
+        }}>
+          <div className="actions"><button type="button" className="text-action" onClick={() => setEditor(habit)}>Edit</button>
+            <button type="submit">Archive</button></div>
+        </ActionForm>
+      </section>;
+    })}
+  </>;
+}
+
+function LogForm({ log, habits, today, selectedDate, mutate, close }: {
+  log?: HabitLog; habits: Habit[]; today: string; selectedDate: string; mutate: Mutate; close: () => void;
+}) {
+  const [operationId] = useState(() => crypto.randomUUID());
+  return <ActionForm className="card editor" action={async (form) => {
+    await mutate(log ? `logs/${log.id}` : "logs", log ? "PUT" : "POST", {
+      operationId, habitId: form.get("habitId"), quantity: Number(form.get("quantity")), date: form.get("date"),
+    });
+    close();
+  }}>
+    <h2>{log ? "Edit entry" : "Add entry"}</h2>
+    <label>Habit<select name="habitId" defaultValue={log?.habit_id} disabled={!!log}>
+      {habits.map((habit) => <option key={habit.id} value={habit.id}>{habit.name} · {habit.unit}</option>)}
+    </select></label>
+    <div className="form-grid">
+      <label>Quantity<input name="quantity" required type="number" min="0.001" max="1000000" step="0.001"
+        defaultValue={log ? log.quantity_milli / 1000 : undefined} /></label>
+      <label>Date<input name="date" required type="date" max={today} defaultValue={log?.credited_on ?? selectedDate} /></label>
+    </div>
+    <div className="actions"><button className="primary" type="submit">Save entry</button>
+      <button type="button" onClick={close}>Cancel</button></div>
+  </ActionForm>;
+}
+
+function History({ data, today, mutate }: { data: Dashboard; today: string; mutate: Mutate }) {
+  const [selected, setSelected] = useState(today);
+  const [editor, setEditor] = useState<HabitLog | "new" | null>(null);
+  const startsOn = data.preferences.weekStartsOn;
+  const start = weekStart(selected, startsOn);
+  const end = addDays(start, 6);
+  const weekLogs = data.logs.filter((log) => start <= log.credited_on && log.credited_on <= end);
+  const report = weekReport(data, selected, today, startsOn);
+  const completeDays = report.filter((day) => day.scheduled > 0 && day.completed === day.scheduled).length;
+  const partialDays = report.filter((day) => day.completed + day.partial > 0 && day.completed < day.scheduled).length;
+  const missedDays = report.filter((day) => day.scheduled > 0 && day.missed === day.scheduled).length;
+  const habits = new Map(data.habits.map((habit) => [habit.id, habit]));
+  return <>
+    <div className="row heading"><h1>History</h1>
+      {data.habits.length > 0 && <button className="outline" onClick={() => setEditor("new")}>+ Add entry</button>}
+    </div>
+    <label className="week-picker">Week of<input aria-label="Week of" type="date" max={today}
+      value={selected} onChange={(event) => { if (event.target.value) setSelected(event.target.value); }} /></label>
+    <section className="card">
+      <div className="chart">
+        {report.map((day) => <div key={day.date} className="chart-day">
+          <strong>{days[new Date(day.date).getUTCDay()]}</strong>
+          <span>{shortDate.format(new Date(day.date))}</span>
+          <div className="bar" aria-label={`${day.completed} of ${day.scheduled} complete`}>
+            <div style={{ height: `${day.scheduled ? day.completed * 100 / day.scheduled : 0}%` }} />
+          </div>
+          <span>{day.completed}/{day.scheduled}</span>
+        </div>)}
+      </div>
+      <div className="chart-summary divider">
+        <div><strong>{completeDays}</strong> complete days</div>
+        <div><strong>{partialDays}</strong> partial days</div>
+        <div><strong>{missedDays}</strong> missed days</div>
+      </div>
+    </section>
+    {data.habits.length > 0 && <section className="card">
+      <h2>Weekly totals</h2>
+      {data.habits.map((habit) => {
+        const total = weekLogs.reduce((sum, log) => sum + (log.habit_id === habit.id ? log.quantity_milli : 0), 0);
+        const streak = currentStreak(data, habit, today, startsOn);
+        return <div className="row divider" key={habit.id}>
+          <div><strong>{habit.name}</strong><p className="muted">{streak} scheduled-day streak</p></div>
+          <span>{value(total)} {habit.unit}</span>
+        </div>;
+      })}
+    </section>}
+    {editor && <LogForm key={editor === "new" ? "new" : editor.id} log={editor === "new" ? undefined : editor}
+      habits={data.habits} today={today} selectedDate={selected} mutate={mutate} close={() => setEditor(null)} />}
+    <section className="card entries">
+      {weekLogs.length === 0 && <p>No entries this week.</p>}
+      {weekLogs.map((log) => <div className="row entry" key={log.id}>
+        <div><strong>{shortDate.format(new Date(log.credited_on))}</strong>
+          <p>{habits.get(log.habit_id)?.name} · {value(log.quantity_milli)} {habits.get(log.habit_id)?.unit}</p>
+        </div>
+        <ActionForm action={async () => {
+          if (window.confirm("Delete this entry?")) {
+            await mutate(`logs/${log.id}`, "DELETE");
+            if (editor !== "new" && editor?.id === log.id) setEditor(null);
+          }
+        }}>
+          <div className="actions"><button type="button" className="text-action" onClick={() => setEditor(log)}>Edit</button>
+            <button type="submit">Delete</button></div>
+        </ActionForm>
+      </div>)}
+    </section>
+  </>;
+}
+
+function Settings({ data, mutate }: { data: Dashboard; mutate: Mutate }) {
+  return <>
+    <h1>Settings</h1>
+    <ActionForm className="card editor" action={async (form) => {
+      await mutate("preferences", "PUT", { timezone: form.get("timezone"), weekStartsOn: Number(form.get("week")) });
+    }}>
+      <label>Timezone<input required maxLength={64} name="timezone"
+        defaultValue={data.preferences.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone}
+        placeholder="Asia/Jerusalem" /></label>
+      <label>Week starts on<select name="week" defaultValue={data.preferences.weekStartsOn}>
+        <option value="0">Sunday</option><option value="1">Monday</option>
+      </select></label>
+      <button className="primary" type="submit">Save settings</button>
+    </ActionForm>
+  </>;
+}
+
+function App() {
+  const [tab, setTab] = useState<(typeof tabs)[number]>("Today");
+  const [settings, setSettings] = useState(false);
+  const [data, setData] = useState<Dashboard | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const refresh = useCallback(async () => {
+    setError("");
+    try {
+      setData(await api<Dashboard>("dashboard"));
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    telegram?.ready();
+    telegram?.expand();
+    void refresh();
+  }, [refresh]);
+
+  const mutate: Mutate = async (path, method, body) => {
+    setNotice("");
+    await api(path, method, body);
+    setNotice("Saved.");
+    await refresh();
+  };
+  const showTab = (tab: (typeof tabs)[number]) => {
+    setTab(tab);
+    setSettings(false);
+    setNotice("");
+  };
+  return <main className="shell">
+    <header className="row app-header">
+      <strong>Habit Tracker</strong>
+      {data && <button className="text-action" aria-pressed={settings || !data.today}
+        onClick={() => { setSettings(!settings); setNotice(""); }}>Settings</button>}
+    </header>
+    {!!data?.today && <nav aria-label="Dashboard" className="tabs">
+      {tabs.map((item) => <button type="button" key={item} aria-current={!settings && tab === item ? "page" : undefined}
+        onClick={() => showTab(item)}>{item}</button>)}
+    </nav>}
+    {!!notice && <p className="notice" role="status">{notice}</p>}
+    {loading && <p role="status" className="card">Loading tracker…</p>}
+    {error && <div role="alert" className="card error"><p>{error}</p>
+      {!!telegram?.initData && <button className="outline" onClick={() => { setLoading(true); void refresh(); }}>Retry</button>}
+    </div>}
+    {data && ((settings || !data.today)
+      ? <Settings data={data} mutate={mutate} />
+      : tab === "Today"
+        ? <Today data={data} today={data.today} mutate={mutate} showHabits={() => showTab("Habits")} />
+        : tab === "Habits"
+          ? <Habits data={data} today={data.today} mutate={mutate} />
+          : <History data={data} today={data.today} mutate={mutate} />)}
+  </main>;
+}
+
+const root = document.getElementById("root");
+if (root) createRoot(root).render(<App />);
