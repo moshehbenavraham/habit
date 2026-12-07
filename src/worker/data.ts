@@ -1,4 +1,4 @@
-import { isLocalDate, isTimezone } from "../domain/calendar.ts";
+import { isLocalDate } from "../domain/calendar.ts";
 import { activeOn } from "../domain/habits.ts";
 import type { Goal, Habit, HabitLog, Owner, TrackerData } from "../domain/habits.ts";
 
@@ -52,31 +52,21 @@ export function readOwner(db: D1Database, ownerId: string) {
 export async function startOwner(db: D1Database, ownerId: string, chatId: string) {
   await db.prepare(`
     INSERT INTO owners (id, chat_id) VALUES (?, ?)
-    ON CONFLICT (id) DO UPDATE SET chat_id = excluded.chat_id WHERE chat_id IS NOT excluded.chat_id
+    ON CONFLICT (id) DO UPDATE SET chat_id = excluded.chat_id, delivery_enabled = 1
+    WHERE chat_id IS NOT excluded.chat_id OR delivery_enabled = 0
   `).bind(ownerId, chatId).run();
 }
 
-export async function savePreferences(
-  db: D1Database,
-  ownerId: string,
-  timezone: unknown,
-  startsOn: unknown,
-) {
-  if (!isTimezone(timezone)) throw new InputError("Enter an IANA timezone such as Asia/Jerusalem.");
-  if (startsOn !== 0 && startsOn !== 1) throw new InputError("Choose Sunday or Monday.");
-  await db.prepare(`
-    UPDATE owners SET timezone = ?, week_starts_on = ? WHERE id = ?
-  `).bind(timezone, startsOn, ownerId).run();
-}
-
-export async function trackerData(db: D1Database, ownerId: string): Promise<TrackerData> {
+export async function trackerData(
+  db: D1Database, ownerId: string, from = "0000-01-01", through = "9999-12-31",
+): Promise<TrackerData> {
   const [habits, goals, logs] = await db.batch([
     db.prepare("SELECT id, name, unit, active_from, archived_on FROM habits WHERE owner_id = ? ORDER BY name_key").bind(ownerId),
     db.prepare("SELECT habit_id, effective_from, period, target_milli, weekdays FROM habit_goals WHERE owner_id = ?").bind(ownerId),
     db.prepare(`
       SELECT id, habit_id, quantity_milli, credited_on, timezone, occurred_at
-      FROM habit_logs WHERE owner_id = ? ORDER BY credited_on DESC, occurred_at DESC, id
-    `).bind(ownerId),
+      FROM habit_logs WHERE owner_id = ? AND credited_on BETWEEN ? AND ? ORDER BY credited_on DESC, occurred_at DESC, id
+    `).bind(ownerId, from, through),
   ]);
   return { habits: habits.results as Habit[], goals: goals.results as Goal[], logs: logs.results as HabitLog[] };
 }
@@ -125,10 +115,16 @@ export async function saveHabit(db: D1Database, ownerId: string, day: string, in
 }
 
 export async function archiveHabit(db: D1Database, ownerId: string, id: string, day: string) {
-  await db.prepare(`
-    UPDATE habits SET archived_on = max(active_from, ?)
-    WHERE owner_id = ? AND id = ? AND archived_on IS NULL
-  `).bind(day, ownerId, id).run();
+  await db.batch([
+    db.prepare(`
+      UPDATE habits SET archived_on = max(active_from, ?) WHERE owner_id = ? AND id = ? AND archived_on IS NULL
+    `).bind(day, ownerId, id),
+    db.prepare(`
+      UPDATE schedules SET enabled = 0, canceled = 1, revision = revision + 1
+      WHERE owner_id = ? AND habit_id = ? AND canceled = 0
+    `).bind(ownerId, id),
+    db.prepare("UPDATE owners SET schedule_revision = schedule_revision + 1 WHERE id = ? AND changes() > 0").bind(ownerId),
+  ]);
 }
 
 export function validateLog(habits: Habit[], input: LogInput, today: string): LogEvent {

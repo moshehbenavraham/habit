@@ -2,11 +2,12 @@ import { localDate } from "../domain/calendar.ts";
 import { progressOn } from "../domain/habits.ts";
 import { sameSecret, telegramId } from "./auth.ts";
 import {
-  InputError, readOwner, savePreferences, startOwner, trackerData, validateLog, writeSubmission,
+  InputError, readOwner, startOwner, trackerData, validateLog, writeSubmission,
 } from "./data.ts";
 import { json, jsonObject, record } from "./http.ts";
 import type { Env } from "./index.ts";
 import { answerLanguage, processLanguage, queueLanguage } from "./language-jobs.ts";
+import { saveClockPreferences } from "./schedules.ts";
 
 const WEBHOOK_SECRET = "X-Telegram-Bot-Api-Secret-Token";
 
@@ -54,7 +55,7 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
     const owner = await readOwner(env.DB, userId);
     if (!owner?.chat_id) return reply(chatId, "Send /start first.");
     if (action === "timezone") {
-      await savePreferences(env.DB, userId, args, owner.week_starts_on);
+      await saveClockPreferences(env.DB, userId, args, owner.week_starts_on, now);
       return reply(chatId, `Timezone saved. Your dashboard uses ${args}.`);
     }
     if (!owner.timezone) return reply(chatId, "Set your timezone first. Example /timezone Asia/Jerusalem");

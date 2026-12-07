@@ -1,12 +1,13 @@
 import { localDate } from "../domain/calendar.ts";
 import { verifyInitData } from "./auth.ts";
 import {
-  archiveHabit, correctLog, InputError, readOwner, removeLog, saveHabit, savePreferences,
+  archiveHabit, correctLog, InputError, readOwner, removeLog, saveHabit,
   trackerData, validateLog, writeSubmission,
 } from "./data.ts";
 import { json, jsonObject } from "./http.ts";
 import type { Env } from "./index.ts";
 import { languageConsent } from "./language-jobs.ts";
+import { controlSchedule, readSchedules, saveClockPreferences, saveSchedule } from "./schedules.ts";
 
 export async function dashboardApi(request: Request, env: Env, path: string, now: number) {
   const raw = request.headers.get("X-Telegram-Init-Data") ?? "";
@@ -21,18 +22,22 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
   const { method } = request;
 
   if (method === "GET" && path === "/api/dashboard") {
+    const [data, schedules] = await Promise.all([trackerData(env.DB, id), readSchedules(env.DB, id)]);
     return json({
       preferences: {
         timezone: owner.timezone, weekStartsOn: owner.week_starts_on, aiLogging: owner.ai_logging === 1,
       },
       today,
-      ...await trackerData(env.DB, id),
+      deliveryEnabled: owner.delivery_enabled === 1,
+      deliveryPaused: env.REMINDER_DELIVERY_PAUSED === "true",
+      schedules,
+      ...data,
     });
   }
 
   if (method === "PUT" && path === "/api/preferences") {
     const body = await jsonObject(request);
-    await savePreferences(env.DB, id, body.timezone, body.weekStartsOn);
+    await saveClockPreferences(env.DB, id, body.timezone, body.weekStartsOn, now);
     return json({ saved: true });
   }
 
@@ -45,6 +50,17 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
   if (!today || !owner.timezone) return json({ error: "Set your timezone in Settings first." }, 409);
   const habitMatch = /^\/api\/habits\/([0-9a-f-]{36})$/.exec(path);
   const logMatch = /^\/api\/logs\/([0-9a-f-]{36}\.\d+)$/.exec(path);
+
+  const scheduleMatch = /^\/api\/schedules\/([0-9a-f-]{36})$/.exec(path);
+  if ((method === "POST" && path === "/api/schedules") || (method === "PUT" && scheduleMatch)) {
+    const savedId = await saveSchedule(env.DB, owner, now, await jsonObject(request), scheduleMatch?.[1]);
+    return json({ id: savedId }, scheduleMatch ? 200 : 201);
+  }
+  if (method === "PATCH" && scheduleMatch) {
+    const body = await jsonObject(request);
+    await controlSchedule(env.DB, owner, scheduleMatch[1], body.action, body.revision, now);
+    return json({ saved: true });
+  }
 
   if ((method === "POST" && path === "/api/habits") || (method === "PUT" && habitMatch)) {
     const { name, unit, period, target, weekdays } = await jsonObject(request);

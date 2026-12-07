@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { TestContext } from "node:test";
+import { nextOccurrence, wallMinute } from "../src/domain/scheduling.ts";
+import type { DeliveryResult } from "../src/worker/bot-api.ts";
+import { readOwner, saveHabit, startOwner, validateLog, writeSubmission } from "../src/worker/data.ts";
+import type { Env } from "../src/worker/index.ts";
+import { claimReminders, deliverReminders, runReminders } from "../src/worker/reminder-delivery.ts";
+import { controlSchedule, readSchedules, saveClockPreferences, saveSchedule } from "../src/worker/schedules.ts";
+import { ownerId, testDatabase, token } from "./fixture.ts";
+
+const timezone = "Asia/Jerusalem";
+const today = "2026-12-07";
+const due = wallMinute(today, 21 * 60, timezone);
+const minute = 60_000;
+
+async function setup(t: TestContext) {
+  const db = await testDatabase(t);
+  await startOwner(db, ownerId, ownerId);
+  await saveClockPreferences(db, ownerId, timezone, 1, due - minute);
+  const owner = async () => (await readOwner(db, ownerId))!;
+  const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token } as Env;
+  const deliveries: string[] = [];
+  let result: DeliveryResult = { status: "sent", messageId: 123 };
+  const deliver = async (_token: string, _chatId: string, text: string) => {
+    deliveries.push(text);
+    return result;
+  };
+  const habit = (name: string) => saveHabit(db, ownerId, "2026-12-01", {
+    name, unit: "minutes", target: 20, period: "day", weekdays: 127,
+  });
+  const create = async (habitId: string) => saveSchedule(db, await owner(), due - minute, {
+    kind: "habit", habitId, minute: 21 * 60, weekdays: 127,
+  });
+  const schedule = async (id: string) => (await readSchedules(db, ownerId)).find((row) => row.id === id)!;
+  const status = (id: string) => db.prepare(`
+    SELECT state, telegram_message_id, attempt_at FROM reminder_deliveries
+    WHERE owner_id = ? AND schedule_id = ? ORDER BY due_on DESC LIMIT 1
+  `).bind(ownerId, id).first<{ state: string; telegram_message_id: number | null; attempt_at: number | null }>();
+  const tick = (at: number) => runReminders(env, at, deliver);
+  const control = async (id: string, action: string, when: number) => controlSchedule(
+    db, await owner(), id, action, (await schedule(id)).revision, when,
+  );
+  return { db, owner, env, deliveries, deliver, habit, create, schedule, status, tick, control,
+    result: (value: DeliveryResult) => { result = value; } };
+}
+
+test("local recurrence shifts a spring gap and chooses the first autumn occurrence", () => {
+  assert.equal(new Date(wallMinute("2026-03-27", 150, timezone)).toISOString(), "2026-03-27T00:00:00.000Z");
+  const folded = wallMinute("2026-10-25", 90, timezone);
+  assert.equal(new Date(folded).toISOString(), "2026-10-24T22:30:00.000Z");
+  assert.equal(nextOccurrence({ timezone, minute: 90, weekdays: 127 }, folded).date, "2026-10-26");
+  assert.equal(nextOccurrence({ timezone, minute: 90, weekdays: 1 }, folded).date, "2026-11-01");
+});
+
+test("early and concurrent ticks deliver once and reread a completed habit after claiming", async (t) => {
+  const fx = await setup(t);
+  const walk = await fx.habit("Walk");
+  const read = await fx.habit("Read");
+  const first = await fx.create(walk);
+  const second = await fx.create(read);
+  await fx.tick(due - 1);
+  assert.equal(fx.deliveries.length, 0);
+  assert.equal(await fx.status(first), null);
+  await claimReminders(fx.db, await fx.owner(), due);
+  const { results: habits } = await fx.db.prepare("SELECT id, name, unit, active_from, archived_on FROM habits").all<{
+    id: string; name: string; unit: string; active_from: string; archived_on: string | null;
+  }>();
+  const event = validateLog(habits, { habitId: read, quantity: 20, date: today, occurredAt: due, timezone }, today);
+  await writeSubmission(fx.db, ownerId, "telegram", "complete-before-send", [event], due);
+  await Promise.all([fx.tick(due), fx.tick(due)]);
+  assert.equal(fx.deliveries.length, 1);
+  assert.match(fx.deliveries[0], /Walk/);
+  assert.deepEqual(await fx.status(first), { state: "sent", telegram_message_id: 123, attempt_at: due });
+  assert.equal((await fx.status(second))?.state, "suppressed");
+  assert.equal((await fx.schedule(first)).next_due_on, "2026-12-08");
+});
+
+test("snooze, rescheduling and cancellation supersede old claims", async (t) => {
+  const fx = await setup(t);
+  const walk = await fx.habit("Walk");
+  const old = await fx.create(walk);
+  const snoozed = await fx.create(walk);
+  await fx.control(snoozed, "snooze", due - minute);
+  await claimReminders(fx.db, await fx.owner(), due);
+  assert.equal((await fx.status(old))?.state, "claimed");
+  assert.equal(await fx.status(snoozed), null);
+
+  await saveSchedule(fx.db, await fx.owner(), due, {
+    kind: "habit", habitId: walk, minute: 21 * 60 + 5, weekdays: 127, revision: (await fx.schedule(old)).revision,
+  }, old);
+  await deliverReminders(fx.env, await fx.owner(), due, fx.deliver);
+  assert.equal((await fx.status(old))?.state, "suppressed");
+  await fx.control(old, "cancel", due + minute);
+  await fx.tick(due + 14 * minute);
+  assert.equal(fx.deliveries.length, 0);
+  await fx.tick(due + 15 * minute);
+  assert.equal(fx.deliveries.length, 1);
+  assert.equal((await fx.status(snoozed))?.state, "sent");
+  assert.equal((await fx.schedule(snoozed)).snoozed_until, null);
+  assert.equal(await fx.schedule(old), undefined);
+});
+
+test("missed slots expire, rate limits retry, and uncertain sends stay final", async (t) => {
+  const fx = await setup(t);
+  const habit = await fx.habit("Walk");
+  const schedule = await fx.create(habit);
+  await fx.tick(due + 16 * minute);
+  assert.equal((await fx.status(schedule))?.state, "expired");
+  assert.equal(fx.deliveries.length, 0);
+  const second = (await fx.schedule(schedule)).ready_at;
+  fx.result({ status: "limited", retryAfter: 30 });
+  await fx.tick(second + 2 * minute);
+  assert.equal((await fx.status(schedule))?.state, "retry");
+  await fx.tick(second + 2 * minute + 29_000);
+  assert.equal(fx.deliveries.length, 1);
+  fx.result({ status: "uncertain" });
+  await fx.tick(second + 2 * minute + 30_000);
+  assert.equal((await fx.status(schedule))?.state, "uncertain");
+  await fx.tick(second + 4 * minute);
+  assert.equal(fx.deliveries.length, 2);
+  const third = (await fx.schedule(schedule)).ready_at;
+  fx.result({ status: "blocked" });
+  await fx.tick(third);
+  assert.equal((await fx.owner()).delivery_enabled, 0);
+  assert.ok((await fx.owner()).chat_id);
+  await startOwner(fx.db, ownerId, ownerId);
+  assert.equal((await fx.owner()).delivery_enabled, 1);
+});
+
+test("preferences reschedule local time atomically and the weekly recap has a stable period", async (t) => {
+  const fx = await setup(t);
+  const schedule = await saveSchedule(fx.db, await fx.owner(), due - minute, {
+    kind: "weekly", minute: 21 * 60, weekdays: 2,
+  });
+  const before = await fx.schedule(schedule);
+  await saveClockPreferences(fx.db, ownerId, "Europe/London", 1, due - minute);
+  const after = await fx.schedule(schedule);
+  assert.equal(after.timezone, "Europe/London");
+  assert.equal(new Date(after.ready_at).toISOString(), "2026-12-07T21:00:00.000Z");
+  assert.equal(after.revision, before.revision + 1);
+  await fx.tick(before.ready_at);
+  assert.equal(fx.deliveries.length, 0);
+  await fx.tick(after.ready_at);
+  assert.match(fx.deliveries[0], /Week of 2026-11-30/);
+  assert.equal((await fx.status(schedule))?.state, "sent");
+});

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { DeliveryResult } from "../src/worker/bot-api.ts";
-import { saveHabit, savePreferences, startOwner, trackerData } from "../src/worker/data.ts";
+import { saveHabit, startOwner, trackerData } from "../src/worker/data.ts";
 import {
   answerLanguage, languageConsent, processLanguage, queueLanguage, recoverLanguage,
 } from "../src/worker/language-jobs.ts";
 import type { Env } from "../src/worker/index.ts";
+import { saveClockPreferences } from "../src/worker/schedules.ts";
 import { ownerId, testDatabase, token } from "./fixture.ts";
 
 const now = Date.parse("2026-12-07T15:00:00Z");
@@ -14,7 +15,7 @@ const timezone = "Asia/Jerusalem";
 test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate processing", async (t) => {
   const db = await testDatabase(t);
   await startOwner(db, ownerId, ownerId);
-  await savePreferences(db, ownerId, timezone, 1);
+  await saveClockPreferences(db, ownerId, timezone, 1, now);
   const spec = { name: "Walk", unit: "minutes", period: "day", target: 20, weekdays: 127 };
   const walk = await saveHabit(db, ownerId, "2026-12-01", spec);
   const stretch = await saveHabit(db, ownerId, "2026-12-01", { ...spec, name: "Stretch", unit: "check-ins", target: 1 });

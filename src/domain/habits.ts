@@ -7,6 +7,8 @@ export interface Owner {
   week_starts_on: 0 | 1;
   ai_logging: 0 | 1;
   ai_coaching: 0 | 1;
+  delivery_enabled: 0 | 1;
+  schedule_revision: number;
 }
 
 export interface Habit {

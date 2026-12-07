@@ -3,6 +3,7 @@ import { InputError } from "./data.ts";
 import { json } from "./http.ts";
 import { telegramWebhook } from "./telegram.ts";
 import { recoverLanguage } from "./language-jobs.ts";
+import { runReminders } from "./reminder-delivery.ts";
 
 export interface Env {
   ASSETS: Fetcher;
@@ -11,6 +12,7 @@ export interface Env {
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
   TELEGRAM_OWNER_ID?: string;
+  REMINDER_DELIVERY_PAUSED?: string;
 }
 
 export default {
@@ -28,6 +30,7 @@ export default {
     }
   },
   async scheduled(_event: ScheduledController, env: Env) {
-    await recoverLanguage(env, Date.now());
+    const now = Date.now();
+    await Promise.all([recoverLanguage(env, now), runReminders(env, now)]);
   },
 } satisfies ExportedHandler<Env>;

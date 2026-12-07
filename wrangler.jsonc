@@ -19,5 +19,7 @@
       "database_id": "8ad3a94b-0500-4c8c-8706-7236f0b66cd6"
     }
   ],
-  "ai": { "binding": "AI" }
+  "ai": { "binding": "AI" },
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": { "REMINDER_DELIVERY_PAUSED": "false" }
 }
