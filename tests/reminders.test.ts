@@ -37,11 +37,17 @@ async function setup(t: TestContext) {
     SELECT state, telegram_message_id, attempt_at FROM reminder_deliveries
     WHERE owner_id = ? AND schedule_id = ? ORDER BY due_on DESC LIMIT 1
   `).bind(ownerId, id).first<{ state: string; telegram_message_id: number | null; attempt_at: number | null }>();
+  const retryTime = async (id: string) => {
+    const row = await db.prepare(`
+      SELECT ready_at FROM reminder_deliveries WHERE owner_id = ? AND schedule_id = ? AND state = 'retry'
+    `).bind(ownerId, id).first<{ ready_at: number }>();
+    return row!.ready_at;
+  };
   const tick = (at: number) => runReminders(env, at, deliver);
   const control = async (id: string, action: string, when: number) => controlSchedule(
     db, await owner(), id, action, (await schedule(id)).revision, when,
   );
-  return { db, owner, env, deliveries, deliver, habit, create, schedule, status, tick, control,
+  return { db, owner, env, deliveries, deliver, habit, create, schedule, status, retryTime, tick, control,
     result: (value: DeliveryResult) => { result = value; } };
 }
 
@@ -112,10 +118,12 @@ test("missed slots expire, rate limits retry, and uncertain sends stay final", a
   fx.result({ status: "limited", retryAfter: 30 });
   await fx.tick(second + 2 * minute);
   assert.equal((await fx.status(schedule))?.state, "retry");
-  await fx.tick(second + 2 * minute + 29_000);
+  const retryAt = await fx.retryTime(schedule);
+  assert.ok(retryAt >= second + 2 * minute + 30_000);
+  await fx.tick(retryAt - 1);
   assert.equal(fx.deliveries.length, 1);
   fx.result({ status: "uncertain" });
-  await fx.tick(second + 2 * minute + 30_000);
+  await fx.tick(retryAt);
   assert.equal((await fx.status(schedule))?.state, "uncertain");
   await fx.tick(second + 4 * minute);
   assert.equal(fx.deliveries.length, 2);
@@ -134,6 +142,7 @@ test("preferences reschedule local time atomically and the weekly recap has a st
     kind: "weekly", minute: 21 * 60, weekdays: 2,
   });
   const before = await fx.schedule(schedule);
+  const staleOwner = await fx.owner();
   await saveClockPreferences(fx.db, ownerId, "Europe/London", 1, due - minute);
   const after = await fx.schedule(schedule);
   assert.equal(after.timezone, "Europe/London");
@@ -141,7 +150,50 @@ test("preferences reschedule local time atomically and the weekly recap has a st
   assert.equal(after.revision, before.revision + 1);
   await fx.tick(before.ready_at);
   assert.equal(fx.deliveries.length, 0);
+  await claimReminders(fx.db, staleOwner, after.ready_at);
+  assert.equal(await fx.status(schedule), null);
+  assert.equal((await fx.schedule(schedule)).next_due_at, after.next_due_at);
   await fx.tick(after.ready_at);
   assert.match(fx.deliveries[0], /Week of 2026-11-30/);
   assert.equal((await fx.status(schedule))?.state, "sent");
+});
+
+test("catch-up delivers the latest eligible occurrence after downtime, including the deadline", async (t) => {
+  const fx = await setup(t);
+  const habitId = await fx.habit("Catch-up");
+  const schedule = await saveSchedule(fx.db, await fx.owner(), due - 24 * 60 * minute - minute, {
+    kind: "habit", habitId, minute: 21 * 60, weekdays: 127,
+  });
+  assert.equal((await fx.schedule(schedule)).next_due_on, "2026-12-06");
+  const resumed = due + 15 * minute;
+  await Promise.all([fx.tick(resumed), fx.tick(resumed)]);
+  assert.equal(fx.deliveries.length, 1);
+  assert.match(fx.deliveries[0], /Catch-up/);
+  assert.equal((await fx.status(schedule))?.state, "sent");
+  assert.equal((await fx.schedule(schedule)).next_due_on, "2026-12-08");
+});
+
+test("snoozing a rate-limited occurrence preserves it and its following recurrence", async (t) => {
+  const fx = await setup(t);
+  const schedule = await fx.create(await fx.habit("Walk"));
+  fx.result({ status: "limited", retryAfter: 60 });
+  await fx.tick(due);
+  assert.equal((await fx.status(schedule))?.state, "retry");
+  const following = (await fx.schedule(schedule)).next_due_at;
+
+  const retryAt = await fx.retryTime(schedule);
+  await fx.control(schedule, "snooze", due + 30_000);
+  const postponed = (await fx.schedule(schedule)).ready_at;
+  assert.equal(postponed, retryAt + 15 * minute);
+  assert.equal((await fx.schedule(schedule)).snoozed_until, postponed);
+  assert.equal((await fx.schedule(schedule)).next_due_at, following);
+
+  fx.result({ status: "sent", messageId: 124 });
+  await fx.tick(postponed - 1);
+  assert.equal(fx.deliveries.length, 1);
+  await Promise.all([fx.tick(postponed), fx.tick(postponed)]);
+  assert.equal(fx.deliveries.length, 2);
+  assert.equal((await fx.status(schedule))?.telegram_message_id, 124);
+  assert.equal((await fx.schedule(schedule)).ready_at, following);
+  assert.equal((await fx.schedule(schedule)).snoozed_until, null);
 });
