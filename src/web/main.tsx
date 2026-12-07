@@ -164,7 +164,8 @@ function LogForm({ log, habits, today, selectedDate, mutate, close }: {
     <div className="form-grid">
       <label>Quantity<input name="quantity" required type="number" min="0.001" max="1000000" step="0.001"
         defaultValue={log ? log.quantity_milli / 1000 : undefined} /></label>
-      <label>Date<input name="date" required type="date" max={today} defaultValue={log?.credited_on ?? selectedDate} /></label>
+      <label>Date<input name="date" required type="date"
+        max={log && log.credited_on > today ? log.credited_on : today} defaultValue={log?.credited_on ?? selectedDate} /></label>
     </div>
     <div className="actions"><button className="primary" type="submit">Save entry</button>
       <button type="button" onClick={close}>Cancel</button></div>

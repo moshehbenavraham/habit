@@ -150,11 +150,11 @@ test("model validation matches words and digits to the amount and rejects unstat
   const habit = { id: "walk", name: "Walk", unit: "minutes", active_from: "2026-12-01", archived_on: null };
   const candidate = { habitId: habit.id, quantity: 25.5, unit: habit.unit, date: "2026-12-07",
     evidence: "walked twenty-five point five minutes" };
-  const interpret = (text: string, event: typeof candidate) => interpretLog({
+  const interpret = (text: string, event: typeof candidate, answer: string | null = null) => interpretLog({
     run: async () => ({
       choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ status: "events", events: [event] }) } }],
     }),
-  } as unknown as Ai, { text, answer: null, original_at: now, timezone }, [habit], now);
+  } as unknown as Ai, { text, answer, original_at: now, timezone }, [habit], now);
 
   assert.equal((await interpret(candidate.evidence, candidate)).status, "events");
   assert.equal((await interpret(candidate.evidence, { ...candidate, quantity: 15 })).status, "clarify");
@@ -162,6 +162,21 @@ test("model validation matches words and digits to the amount and rejects unstat
     "clarify");
   assert.equal((await interpret(candidate.evidence, { ...candidate, date: "2026-12-06" })).status, "clarify");
   assert.equal((await interpret(candidate.evidence + " yesterday", { ...candidate, date: "2026-12-06" })).status, "events");
+  for (const [phrase, amount] of [
+    ["one and a half minutes", 1.5], [".5 minutes", 0.5], ["half a minute", 0.5],
+    ["one half minute", 0.5], ["one and a quarter minutes", 1.25], ["three quarters of a minute", 0.75],
+    ["1/2 minute", 0.5], ["1 1/2 minutes", 1.5], ["1 and a half minutes", 1.5], ["1½ minutes", 1.5],
+  ] as const) {
+    const evidence = `walked ${phrase}`;
+    const spoken = { ...candidate, quantity: amount, evidence };
+    assert.equal((await interpret(evidence, spoken)).status, "events", phrase);
+    assert.equal((await interpret(evidence, { ...spoken, quantity: 1 })).status, "clarify", phrase);
+  }
+  assert.equal((await interpret("I walked", { ...candidate, evidence: "a half minute", quantity: 0.5 },
+    "a half minute")).status, "events");
+  for (const phrase of ["walked -1/2 minute", "walked minus a half minute", "walked 1/0 minute"]) {
+    assert.equal((await interpret(phrase, { ...candidate, evidence: phrase, quantity: 0.5 })).status, "clarify");
+  }
   assert.throws(() => modelContent({ choices: [] }), /model_output/);
   assert.throws(() => modelContent({ choices: [{ finish_reason: "length", message: { content: "{}" } }] }), /model_output/);
   assert.equal(modelContent({ choices: [{ finish_reason: "stop", message: { content: "```json {}```" } }] }), "{}");

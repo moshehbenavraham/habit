@@ -52,33 +52,68 @@ const VALUES = new Map([
   ...TENS.map((word, index) => [word, (index + 2) * 10] as const),
   ["hundred", 100], ["thousand", 1000], ["million", 1_000_000],
 ] as const);
-const WORD_NUMBER = new RegExp(
-  `\\b(?:${[...VALUES.keys()].join("|")})(?:[ -](?:(?:and|point)[ -])?(?:${[...VALUES.keys()].join("|")}))*\\b`,
+const NUMBER_WORDS = [...VALUES.keys()].join("|");
+const WORD_AMOUNT = `\\b(?:${NUMBER_WORDS})(?:[ -](?:(?:and|point)[ -])?(?:${NUMBER_WORDS}))*\\b`;
+const WORD_NUMBER = new RegExp(WORD_AMOUNT, "gi");
+const FRACTION = new RegExp(
+  `(?<![\\d./-])(?:(?<wholeWords>${WORD_AMOUNT}) and |(?<wholeDigits>\\d+)(?: and | (?=\\d+ */)| *(?=[¼½¾])))?` +
+  `(?<part>\\d+ */ *\\d+(?![\\d./-])|[¼½¾]|\\b(?:(?:a|one|two|three|[1-3]) )?(?:half|halves|quarter|quarters)\\b)`,
   "gi",
 );
+const FRACTION_SYMBOLS = new Map([["¼", 0.25], ["½", 0.5], ["¾", 0.75]]);
+
+function wordAmount(written: string) {
+  const [whole, fraction] = written.toLowerCase().split(" point ");
+  let total = 0;
+  let group = 0;
+  for (const word of whole.split(/[ -]/)) {
+    const value = VALUES.get(word);
+    if (value === undefined) continue;
+    if (value === 100) group = (group || 1) * value;
+    else if (value >= 1000) {
+      total += (group || 1) * value;
+      group = 0;
+    } else group += value;
+  }
+  const digits = fraction?.split(" ").map((word) => VALUES.get(word)) ?? [];
+  if (!digits.every((digit) => digit !== undefined && digit <= 9)) return NaN;
+  return Number(`${total + group}.${digits.join("")}`);
+}
+
+function fractionAmount(part: string) {
+  const symbol = FRACTION_SYMBOLS.get(part);
+  if (symbol !== undefined) return symbol;
+  if (part.includes("/")) {
+    const [numerator, denominator] = part.split("/").map(Number);
+    return denominator > 0 ? numerator / denominator : NaN;
+  }
+  const words = part.toLowerCase().split(" ");
+  const denominator = words.at(-1)?.startsWith("quarter") ? 4 : 2;
+  const numerator = words.length === 1 || words[0] === "a" ? 1 : VALUES.get(words[0]) ?? Number(words[0]);
+  return numerator / denominator;
+}
 
 function statedAmounts(evidence: string) {
-  const amounts = [...evidence.matchAll(/(?<![\d.\/-])(?:\d+(?:\.\d+)?|\.\d+)(?![\d.\/-])/g)]
-    .map(([number]) => Number(number));
-  for (const match of evidence.matchAll(WORD_NUMBER)) {
-    const [written] = match;
-    if (/\b(?:negative|minus)\s+$/i.test(evidence.slice(0, match.index))) continue;
-    const [whole, fraction] = written.toLowerCase().split(" point ");
-    let total = 0;
-    let group = 0;
-    for (const word of whole.split(/[ -]/)) {
-      const value = VALUES.get(word);
-      if (value === undefined) continue;
-      if (value === 100) group = (group || 1) * value;
-      else if (value >= 1000) {
-        total += (group || 1) * value;
-        group = 0;
-      } else group += value;
-    }
-    const digits = fraction?.split(" ").map((word) => VALUES.get(word)) ?? [];
-    if (digits.every((digit) => digit !== undefined && digit <= 9)) {
-      amounts.push(Number(`${total + group}.${digits.join("")}`));
-    }
+  const text = evidence.replace(/\s+/g, " ");
+  const amounts: number[] = [];
+  const unsigned = (at: number) => !/\b(?:negative|minus)\s+$/i.test(text.slice(0, at));
+  let rest = "";
+  let end = 0;
+  for (const match of text.matchAll(FRACTION)) {
+    const { wholeWords, wholeDigits, part } = match.groups!;
+    const whole = wholeWords ? wordAmount(wholeWords) : Number(wholeDigits ?? 0);
+    const amount = whole + fractionAmount(part);
+    if (unsigned(match.index) && Number.isFinite(amount)) amounts.push(amount);
+    rest += text.slice(end, match.index) + " ".repeat(match[0].length);
+    end = match.index + match[0].length;
+  }
+  rest += text.slice(end);
+  for (const match of rest.matchAll(/(?<![\d.\/-])(?:\d+(?:\.\d+)?|\.\d+)(?![\d.\/-])/g)) {
+    if (unsigned(match.index)) amounts.push(Number(match[0]));
+  }
+  for (const match of rest.matchAll(WORD_NUMBER)) {
+    const amount = wordAmount(match[0]);
+    if (unsigned(match.index) && Number.isFinite(amount)) amounts.push(amount);
   }
   return amounts;
 }

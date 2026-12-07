@@ -61,6 +61,7 @@ test("a voice receipt records the same event as typed input and purges its audio
   let voiceCalls = 0;
   let transcript = "Yesterday I walked twenty minutes.";
   let evidence = "walked twenty minutes";
+  let quantity = 20;
   const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token, AI: {
     run: async (model: string, input: { messages?: { content: string }[]; audio?: string }, options?: { signal: AbortSignal }) => {
       assert.ok(options?.signal instanceof AbortSignal);
@@ -72,7 +73,7 @@ test("a voice receipt records the same event as typed input and purges its audio
       const details = JSON.parse(input.messages![1].content);
       assert.equal(details.text, transcript);
       return { choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
-        status: "events", events: [{ habitId: walk, unit: "minutes", quantity: 20, date: "2026-12-06",
+        status: "events", events: [{ habitId: walk, unit: "minutes", quantity, date: "2026-12-06",
           evidence }],
       }) } }] };
     },
@@ -103,11 +104,18 @@ test("a voice receipt records the same event as typed input and purges its audio
   assert.equal(await db.prepare("SELECT state FROM language_jobs WHERE owner_id = ? AND update_id = '73'")
     .bind(ownerId).first("state"), "clarify");
 
+  transcript = "Yesterday I walked one and a half minutes.";
+  evidence = "walked one and a half minutes";
+  quantity = 1.5;
+  await queueLanguage(db, ownerId, "74", null, timezone, now, now, "voice-4");
+  await processLanguage(env, ownerId, "74", now, deliver, readVoice);
+  assert.ok((await trackerData(db, ownerId)).logs.some((log) => log.quantity_milli === 1500));
+
   await queueLanguage(db, ownerId, "72", null, timezone, now, now, "voice-2");
   await languageConsent(db, ownerId, true, false);
   assert.equal((await readOwner(db, ownerId))?.ai_logging, 1);
   await processLanguage(env, ownerId, "72", now, deliver, readVoice);
-  assert.equal(voiceCalls, 2);
+  assert.equal(voiceCalls, 3);
 });
 
 test("Telegram voice intake rejects oversized audio and queues an owner note only after both opt-ins", async (t) => {

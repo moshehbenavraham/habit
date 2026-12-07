@@ -220,17 +220,17 @@ export async function correctLog(
   db: D1Database, ownerId: string, id: string, quantity: unknown, date: unknown, today: string,
 ) {
   const dateError = "Choose a date when the habit was active, up to today.";
-  if (!isLocalDate(date) || date > today) throw new InputError(dateError);
+  if (!isLocalDate(date)) throw new InputError(dateError);
   const result = await db.prepare(`
     UPDATE habit_logs
     SET quantity_milli = ?, occurred_at = CASE WHEN credited_on = ? THEN occurred_at ELSE NULL END,
       credited_on = ?
     WHERE owner_id = ? AND id = ?
-      AND (credited_on = ? OR EXISTS (
+      AND (credited_on = ? OR (? <= ? AND EXISTS (
         SELECT 1 FROM habits h WHERE h.owner_id = habit_logs.owner_id AND h.id = habit_logs.habit_id
           AND h.active_from <= ? AND (h.archived_on IS NULL OR h.archived_on > ?)
-      ))
-  `).bind(quantityMilli(quantity), date, date, ownerId, id, date, date, date).run();
+      )))
+  `).bind(quantityMilli(quantity), date, date, ownerId, id, date, date, today, date, date).run();
   if (result.meta.changes === 0) {
     const log = await db.prepare("SELECT 1 FROM habit_logs WHERE owner_id = ? AND id = ?").bind(ownerId, id).first();
     throw new InputError(log ? dateError : "This entry is unavailable.");
