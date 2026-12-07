@@ -187,3 +187,13 @@ test("Telegram resolves reused habit names on the credited day", async (t) => {
     { habit_id: newId, credited_on: newDay, quantity_milli: 4_000 },
   ]);
 });
+
+test("maintenance pauses intake and scheduled work while serving the Mini App", async () => {
+  const env = { ...shell, MAINTENANCE_MODE: "true", TELEGRAM_OWNER_ID: ownerId };
+  for (const path of ["/api/dashboard", "/telegram/webhook"]) {
+    const response = await worker.fetch(new Request("https://habit.test" + path), env);
+    assert.equal(response.status, 503);
+  }
+  assert.equal(await (await worker.fetch(new Request("https://habit.test"), env)).text(), "Mini App");
+  await worker.scheduled({ cron: "* * * * *", scheduledTime: Date.now(), noRetry() {} }, env);
+});

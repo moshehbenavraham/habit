@@ -23,10 +23,12 @@ export interface Schedule extends ScheduleRule {
 }
 
 function timezoneOffset(timezone: string, instant: number): number {
-  let formatter = offsets.get(timezone);
+  const key = timezone.toLowerCase();
+  let formatter = offsets.get(key);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat("en", { timeZone: timezone, timeZoneName: "longOffset" });
-    offsets.set(timezone, formatter);
+    if (offsets.size >= 32) offsets.clear();
+    offsets.set(key, formatter);
   }
   const offset = formatter.formatToParts(instant).find(({ type }) => type === "timeZoneName")?.value;
   if (offset === "GMT") return 0;
@@ -56,8 +58,8 @@ export function wallMinute(date: string, minute: number, timezone: string): numb
   return high * MINUTE_MS;
 }
 
-export function nextOccurrence(rule: ScheduleRule, after: number) {
-  const start = localDate(after, rule.timezone);
+export function nextOccurrence(rule: ScheduleRule, after: number, startingOn?: string) {
+  const start = startingOn ?? localDate(after, rule.timezone);
   for (let offset = 0; offset <= 7; offset++) {
     const date = addDays(start, offset);
     if (!(rule.weekdays & (1 << weekday(date)))) continue;

@@ -66,11 +66,21 @@ export async function startOwner(db: D1Database, ownerId: string, chatId: string
   `).bind(ownerId, chatId, sentAt).run();
 }
 
+export async function readHabits(db: D1Database, ownerId: string) {
+  const { results } = await habitQuery(db, ownerId).all<Habit>();
+  return results;
+}
+
+function habitQuery(db: D1Database, ownerId: string) {
+  return db.prepare("SELECT id, name, unit, active_from, archived_on FROM habits WHERE owner_id = ? ORDER BY name_key")
+    .bind(ownerId);
+}
+
 export async function trackerData(
   db: D1Database, ownerId: string, from = "0000-01-01", through = "9999-12-31",
 ): Promise<TrackerData> {
   const [habits, goals, logs] = await db.batch([
-    db.prepare("SELECT id, name, unit, active_from, archived_on FROM habits WHERE owner_id = ? ORDER BY name_key").bind(ownerId),
+    habitQuery(db, ownerId),
     db.prepare("SELECT habit_id, effective_from, period, target_milli, weekdays FROM habit_goals WHERE owner_id = ?").bind(ownerId),
     db.prepare(`
       SELECT id, habit_id, quantity_milli, credited_on, timezone, occurred_at

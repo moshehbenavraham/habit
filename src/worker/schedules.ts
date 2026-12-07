@@ -4,7 +4,8 @@ import { nextOccurrence } from "../domain/scheduling.ts";
 import type { Schedule } from "../domain/scheduling.ts";
 import { AFTER_DELETION, InputError, isAfterDeletion, readOwner } from "./data.ts";
 
-const MAX_SCHEDULES = 20;
+// Keep new configurations within the normal one-per-minute delivery budget.
+export const MAX_SCHEDULES = 12;
 const SNOOZE_MS = 15 * 60_000;
 
 export function readSchedules(db: D1Database, ownerId: string) {
