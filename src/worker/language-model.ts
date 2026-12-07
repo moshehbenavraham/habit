@@ -95,7 +95,9 @@ export function modelContent(response: unknown): string {
   return content.trim().replace(/^```(?:json)?\s*([\s\S]+?)\s*```$/i, "$1");
 }
 
-export async function interpretLog(ai: Ai, input: ModelInput, habits: Habit[], now: number): Promise<Interpretation> {
+export async function interpretLog(
+  ai: Ai, input: ModelInput, habits: Habit[], now: number, signal?: AbortSignal,
+): Promise<Interpretation> {
   const originalDate = localDate(input.original_at, input.timezone);
   const today = localDate(now, input.timezone);
   const yesterday = addDays(originalDate, -1);
@@ -115,7 +117,7 @@ export async function interpretLog(ai: Ai, input: ModelInput, habits: Habit[], n
     temperature: 0,
     max_tokens: 800,
     response_format: { type: "json_object" },
-  });
+  }, { signal });
   const result = record(JSON.parse(modelContent(response)));
   if (!result || !Array.isArray(result.events) || result.events.length > 8) throw new Error("model_output");
   if (result.status === "none" && result.events.length === 0) return { status: "none" };

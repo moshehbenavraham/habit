@@ -25,7 +25,9 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   let model = () => ({ status: "none", events: [] as unknown[] });
   const env = {
     DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token,
-    AI: { run: async (_model: string, input: { messages: { content: string }[] }) => {
+    AI: { run: async (_model: string, input: { messages: { content: string }[] }, options?: { signal: AbortSignal }) => {
+      assert.ok(options?.signal instanceof AbortSignal);
+      assert.equal(options.signal.aborted, false);
       providerCalls++;
       const dateContext = JSON.parse(input.messages[1].content);
       assert.equal(dateContext.originalDate, "2026-12-07");

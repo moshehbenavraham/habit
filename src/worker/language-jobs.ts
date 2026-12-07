@@ -140,11 +140,18 @@ export async function processLanguage(
     const begin = Date.now();
     let result;
     try {
+      const controller = new AbortController();
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         result = await Promise.race([
-          interpretLog(env.AI, { ...job, text: job.text }, habits, now),
-          new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("model_timeout")), 20_000); }),
+          interpretLog(env.AI, { ...job, text: job.text }, habits, now, controller.signal),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(() => {
+              const error = new Error("model_timeout");
+              controller.abort(error);
+              reject(error);
+            }, 20_000);
+          }),
         ]);
       } finally {
         clearTimeout(timeout);
