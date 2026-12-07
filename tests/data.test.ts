@@ -4,7 +4,7 @@ import { ownerId, testDatabase } from "./fixture.ts";
 import { localDate, weekStart } from "../src/domain/calendar.ts";
 import { currentStreak, progressOn, weekReport } from "../src/domain/habits.ts";
 import {
-  archiveHabit, correctLog, InputError, readOwner, saveHabit, savePreferences, startOwner, trackerData,
+  archiveHabit, correctLog, InputError, readOwner, saveHabit, trackerData,
   validateLog, writeSubmission,
 } from "../src/worker/data.ts";
 
@@ -14,8 +14,8 @@ const monday = "2026-12-07";
 
 test("D1 schema upgrades with data and accepts a two-habit receipt exactly once", async (t) => {
   const db = await testDatabase(t, async (db) => {
-    await startOwner(db, ownerId, ownerId);
-    await savePreferences(db, ownerId, timezone, 1);
+    await db.prepare("INSERT INTO owners (id, chat_id, timezone) VALUES (?, ?, ?)")
+      .bind(ownerId, ownerId, timezone).run();
   });
   assert.equal((await readOwner(db, ownerId))?.timezone, timezone);
   assert.equal((await readOwner(db, ownerId))?.chat_id, ownerId);

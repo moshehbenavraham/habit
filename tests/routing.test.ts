@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import worker from "../src/worker/index.ts";
 import { dashboardApi } from "../src/worker/api.ts";
-import { archiveHabit, saveHabit, savePreferences, startOwner } from "../src/worker/data.ts";
+import { archiveHabit, saveHabit, startOwner } from "../src/worker/data.ts";
+import { saveClockPreferences } from "../src/worker/schedules.ts";
 import { telegramWebhook } from "../src/worker/telegram.ts";
 import type { Env } from "../src/worker/index.ts";
 import { ownerId, signInitData, telegramUpdate, testDatabase, token, webhookSecret } from "./fixture.ts";
@@ -117,7 +118,7 @@ test("quick check-ins use the owner's current day and retries retain their origi
   );
 
   await startOwner(db, ownerId, ownerId);
-  await savePreferences(db, ownerId, "Asia/Jerusalem", 1);
+  await saveClockPreferences(db, ownerId, "Asia/Jerusalem", 1, beforeMidnight);
   const habitId = await saveHabit(db, ownerId, oldDay, {
     name: "Walk", unit: "minutes", period: "day", target: 20, weekdays: 127,
   });
@@ -158,7 +159,7 @@ test("Telegram resolves reused habit names on the credited day", async (t) => {
   const now = Date.parse("2026-12-07T08:00:00Z");
   const oldMessage = Date.parse("2026-12-06T21:00:00Z");
   await startOwner(db, ownerId, ownerId);
-  await savePreferences(db, ownerId, "Asia/Jerusalem", 1);
+  await saveClockPreferences(db, ownerId, "Asia/Jerusalem", 1, now);
   const habit = { name: "Walk", unit: "minutes", period: "day", target: 20, weekdays: 127 };
   const oldId = await saveHabit(db, ownerId, oldDay, habit);
   await archiveHabit(db, ownerId, oldId, newDay);

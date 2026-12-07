@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { FormEvent, ReactNode } from "react";
 import { addDays, weekStart } from "../domain/calendar.ts";
 import { currentStreak, goalOn, progressOn, weekReport } from "../domain/habits.ts";
 import type { Goal, Habit, HabitLog } from "../domain/habits.ts";
 import { api, telegram } from "./client.ts";
 import type { Dashboard } from "./client.ts";
+import { ActionForm, message } from "./forms.tsx";
+import type { Mutate } from "./forms.tsx";
+import { Reminders } from "./reminders.tsx";
 import "./styles.css";
 
 const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -13,41 +15,8 @@ const tabs = ["Today", "Habits", "History"] as const;
 const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
 const longDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", dateStyle: "full" });
 const shortDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
-type Mutate = (path: string, method: string, body?: unknown) => Promise<void>;
-
-function message(error: unknown) {
-  return error instanceof Error ? error.message : "Something went wrong.";
-}
-
 function value(milli: number) {
   return amount.format(milli / 1000);
-}
-
-function ActionForm({ action, children, className }: {
-  action: (data: FormData) => Promise<void>;
-  children: ReactNode;
-  className?: string;
-}) {
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    const data = new FormData(event.currentTarget);
-    setBusy(true);
-    setError("");
-    try {
-      await action(data);
-    } catch (error) {
-      setError(message(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <form onSubmit={submit} className={className} aria-busy={busy}>
-    <fieldset disabled={busy}>{children}</fieldset>
-    {error && <p className="error" role="alert">{error}</p>}
-  </form>;
 }
 
 function Progress({ total, max, label }: { total: number; max: number; label: string }) {
@@ -293,6 +262,7 @@ function Settings({ data, mutate }: { data: Dashboard; mutate: Mutate }) {
       </label>
       <button type="submit" className="primary">Save AI preference</button>
     </ActionForm>
+    <Reminders data={data} mutate={mutate} />
   </>;
 }
 

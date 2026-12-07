@@ -3,7 +3,6 @@ import { activeOn } from "../domain/habits.ts";
 import type { Goal, Habit, HabitLog, Owner, TrackerData } from "../domain/habits.ts";
 
 const MAX_QUANTITY = 1_000_000;
-const TIMEZONE_ERROR = "Enter an IANA timezone such as Asia/Jerusalem.";
 
 export class InputError extends Error {}
 
@@ -55,50 +54,21 @@ export function readOwner(db: D1Database, ownerId: string) {
 export async function startOwner(db: D1Database, ownerId: string, chatId: string) {
   await db.prepare(`
     INSERT INTO owners (id, chat_id) VALUES (?, ?)
-    ON CONFLICT (id) DO UPDATE SET chat_id = excluded.chat_id WHERE chat_id IS NOT excluded.chat_id
+    ON CONFLICT (id) DO UPDATE SET chat_id = excluded.chat_id, delivery_enabled = 1
+    WHERE chat_id IS NOT excluded.chat_id OR delivery_enabled = 0
   `).bind(ownerId, chatId).run();
 }
 
-export async function savePreferences(
-  db: D1Database,
-  ownerId: string,
-  timezone: unknown,
-  startsOn: unknown,
-) {
-  if (!isTimezone(timezone)) throw new InputError(TIMEZONE_ERROR);
-  if (startsOn !== 0 && startsOn !== 1) throw new InputError("Choose Sunday or Monday.");
-  await db.prepare(`
-    UPDATE owners SET timezone = ?, week_starts_on = ? WHERE id = ?
-  `).bind(timezone, startsOn, ownerId).run();
-}
-
-export async function saveTelegramTimezone(
-  db: D1Database, ownerId: string, timezone: unknown, updateId: number, now: number,
-) {
-  if (!isTimezone(timezone)) throw new InputError(TIMEZONE_ERROR);
-  const id = crypto.randomUUID();
-  const [receipt] = await db.batch([
-    db.prepare(`
-      INSERT INTO submissions (id, owner_id, source, source_key, state, interpretation, created_at)
-      SELECT ?, id, 'telegram', ?, 'complete', '[]', ? FROM owners WHERE id = ?
-      ON CONFLICT (owner_id, source, source_key) DO NOTHING
-    `).bind(id, `timezone:${updateId}`, now, ownerId),
-    db.prepare(`
-      UPDATE owners SET timezone = ?
-      WHERE id = ? AND EXISTS (SELECT 1 FROM submissions WHERE id = ? AND owner_id = owners.id)
-    `).bind(timezone, ownerId, id),
-  ]);
-  return receipt.meta.changes === 1;
-}
-
-export async function trackerData(db: D1Database, ownerId: string): Promise<TrackerData> {
+export async function trackerData(
+  db: D1Database, ownerId: string, from = "0000-01-01", through = "9999-12-31",
+): Promise<TrackerData> {
   const [habits, goals, logs] = await db.batch([
     db.prepare("SELECT id, name, unit, active_from, archived_on FROM habits WHERE owner_id = ? ORDER BY name_key").bind(ownerId),
     db.prepare("SELECT habit_id, effective_from, period, target_milli, weekdays FROM habit_goals WHERE owner_id = ?").bind(ownerId),
     db.prepare(`
       SELECT id, habit_id, quantity_milli, credited_on, timezone, occurred_at
-      FROM habit_logs WHERE owner_id = ? ORDER BY credited_on DESC, occurred_at DESC, id
-    `).bind(ownerId),
+      FROM habit_logs WHERE owner_id = ? AND credited_on BETWEEN ? AND ? ORDER BY credited_on DESC, occurred_at DESC, id
+    `).bind(ownerId, from, through),
   ]);
   return { habits: habits.results as Habit[], goals: goals.results as Goal[], logs: logs.results as HabitLog[] };
 }
@@ -147,10 +117,16 @@ export async function saveHabit(db: D1Database, ownerId: string, day: string, in
 }
 
 export async function archiveHabit(db: D1Database, ownerId: string, id: string, day: string) {
-  await db.prepare(`
-    UPDATE habits SET archived_on = max(active_from, ?)
-    WHERE owner_id = ? AND id = ? AND archived_on IS NULL
-  `).bind(day, ownerId, id).run();
+  await db.batch([
+    db.prepare(`
+      UPDATE habits SET archived_on = max(active_from, ?) WHERE owner_id = ? AND id = ? AND archived_on IS NULL
+    `).bind(day, ownerId, id),
+    db.prepare(`
+      UPDATE schedules SET enabled = 0, canceled = 1, revision = revision + 1
+      WHERE owner_id = ? AND habit_id = ? AND canceled = 0
+    `).bind(ownerId, id),
+    db.prepare("UPDATE owners SET schedule_revision = schedule_revision + 1 WHERE id = ? AND changes() > 0").bind(ownerId),
+  ]);
 }
 
 export function validateLog(habits: Habit[], input: LogInput, today: string): LogEvent {

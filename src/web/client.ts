@@ -1,7 +1,11 @@
 import type { TrackerData } from "../domain/habits.ts";
+import type { Schedule } from "../domain/scheduling.ts";
 
 export interface Dashboard extends TrackerData {
   today: string | null;
+  deliveryEnabled: boolean;
+  deliveryPaused: boolean;
+  schedules: Schedule[];
   preferences: {
     timezone: string | null;
     weekStartsOn: 0 | 1;
