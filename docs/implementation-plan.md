@@ -2,7 +2,13 @@
 
 **Deliver a private tracker that works with an ordinary Telegram account.** The owner can log a habit in chat, correct it in a Mini App, and receive a reminder only when the habit is still due. One Cloudflare Worker serves the bot, dashboard, and clock. D1 holds the records they share. Workers AI handles opt-in text interpretation, voice transcription, and weekly coaching within the free allowance. Platform choices, quotas, and prior experiments are in the [research notes](./research.md).
 
-The repository currently contains research and local credentials. The application, remote database, webhook, and cron deployment are work to do. Implement the phases below in order. Phase 3 delivers the first usable slice, a manual chat entry visible in the dashboard. Phase 4 adds natural-language text logging, Phase 5 delivers proactive reminders, and Phase 6 adds voice and coaching. Manual logging and reminders must keep working when AI is unavailable.
+## Implementation status
+
+- Foundation branch `feature/project-foundation` adds the Worker, Vite Mini App shell, initial owner migration, and CI. Use Node 24 and `npm ci`; run `npm run check`, `npm test`, `npm run db:local`, and `npm run deploy:preview`. For a local session, copy `.dev.vars.example` to `.dev.vars` and run `npm run dev` after applying migrations. The root checkout's `.env` is reserved for rollout. The dedicated worktree uses synthetic values.
+- Next up is the data model, then the first usable slice in Phase 3. Stack each PR on its dependency. Each PR should record its local and hosted evidence.
+- The Cloudflare account has a `workers.dev` subdomain. The configured bot, [@track_habitbot](https://t.me/track_habitbot), has a valid token and an empty webhook configuration. The Worker and D1 database still need provisioning. The Wrangler DB ID is a local placeholder.
+
+Manual logging and reminders must keep working when AI is unavailable.
 
 ## 1. Prepare the project and Cloudflare configuration
 
