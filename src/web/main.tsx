@@ -283,6 +283,16 @@ function Settings({ data, mutate }: { data: Dashboard; mutate: Mutate }) {
       </select></label>
       <button className="primary" type="submit">Save settings</button>
     </ActionForm>
+    <ActionForm className="card editor" action={async (form) => {
+      await mutate("ai-preferences", "PUT", { aiLogging: form.get("aiLogging") === "on" });
+    }}>
+      <h2>AI logging</h2>
+      <p className="muted">When enabled, Cloudflare Workers AI receives your submitted text, the relevant habits and units, and the local date. Manual check-ins work with AI off.</p>
+      <label className="checkbox-row">
+        <input type="checkbox" name="aiLogging" defaultChecked={data.preferences.aiLogging} /> Interpret chat messages
+      </label>
+      <button type="submit" className="primary">Save AI preference</button>
+    </ActionForm>
   </>;
 }
 

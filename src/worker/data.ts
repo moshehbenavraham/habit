@@ -179,7 +179,7 @@ export function logInserts(
 
 export async function writeSubmission(
   db: D1Database, ownerId: string, source: "telegram" | "dashboard", sourceKey: string,
-  events: LogEvent[], now: number,
+  events: LogEvent[], now: number, requiresConsent = false,
 ): Promise<boolean> {
   if (events.length < 1 || events.length > 8) throw new InputError("Log one to eight events at a time.");
   for (const event of events) {
@@ -191,18 +191,23 @@ export async function writeSubmission(
   }
   const id = crypto.randomUUID();
   const interpretation = JSON.stringify(events);
+  const eligibleJob = `
+    SELECT 1 FROM language_jobs j JOIN owners o ON o.id = j.owner_id
+    WHERE j.owner_id = ? AND j.update_id = ? AND j.state = 'accepted' AND j.expires_at > ? AND o.ai_logging = 1
+  `;
   const results = await db.batch([
     db.prepare(`
       INSERT INTO submissions (id, owner_id, source, source_key, state, interpretation, created_at)
       SELECT ?, ?, ?, ?, 'accepted', ?, ?
-      WHERE NOT EXISTS (
+      WHERE (? = 0 OR EXISTS (${eligibleJob})) AND NOT EXISTS (
         SELECT 1 FROM json_each(?) AS event
         LEFT JOIN habits h ON h.id = json_extract(event.value, '$.habitId') AND h.owner_id = ?
         WHERE h.id IS NULL OR h.active_from > json_extract(event.value, '$.date')
           OR h.archived_on <= json_extract(event.value, '$.date')
       )
       ON CONFLICT (owner_id, source, source_key) DO NOTHING
-    `).bind(id, ownerId, source, sourceKey, interpretation, now, interpretation, ownerId),
+    `).bind(id, ownerId, source, sourceKey, interpretation, now, Number(requiresConsent), ownerId,
+      sourceKey, now, interpretation, ownerId),
     ...logInserts(db, ownerId, id, events),
     db.prepare("UPDATE submissions SET state = 'complete' WHERE owner_id = ? AND id = ?").bind(ownerId, id),
   ]);
@@ -210,8 +215,11 @@ export async function writeSubmission(
   const existing = await db.prepare(
     "SELECT 1 FROM submissions WHERE owner_id = ? AND source = ? AND source_key = ?",
   ).bind(ownerId, source, sourceKey).first();
-  if (!existing) throw new InputError("A habit is no longer available for the chosen date.");
-  return false;
+  if (existing) return false;
+  if (requiresConsent && !await db.prepare(eligibleJob).bind(ownerId, sourceKey, now).first()) {
+    throw new InputError("AI logging is no longer authorized for this entry.");
+  }
+  throw new InputError("A habit is no longer available for the chosen date.");
 }
 
 export async function correctLog(

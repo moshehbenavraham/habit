@@ -2,6 +2,7 @@ import { dashboardApi } from "./api.ts";
 import { InputError } from "./data.ts";
 import { json } from "./http.ts";
 import { telegramWebhook } from "./telegram.ts";
+import { recoverLanguage } from "./language-jobs.ts";
 
 export interface Env {
   ASSETS: Fetcher;
@@ -13,10 +14,10 @@ export interface Env {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
     try {
-      if (pathname === "/telegram/webhook") return await telegramWebhook(request, env, Date.now());
+      if (pathname === "/telegram/webhook") return await telegramWebhook(request, env, Date.now(), ctx);
       if (pathname.startsWith("/api/")) return await dashboardApi(request, env, pathname, Date.now());
       if (pathname === "/api") return json({ error: "Not found" }, 404);
       return await env.ASSETS.fetch(request);
@@ -25,5 +26,8 @@ export default {
       console.error(pathname === "/telegram/webhook" ? "webhook_failure" : "request_failure");
       return json({ error: "Temporarily unavailable. Retry shortly." }, 503);
     }
+  },
+  async scheduled(_event: ScheduledController, env: Env) {
+    await recoverLanguage(env, Date.now());
   },
 } satisfies ExportedHandler<Env>;

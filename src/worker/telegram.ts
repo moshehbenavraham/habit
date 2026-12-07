@@ -6,6 +6,7 @@ import {
 } from "./data.ts";
 import { json, jsonObject, record } from "./http.ts";
 import type { Env } from "./index.ts";
+import { answerLanguage, processLanguage, queueLanguage } from "./language-jobs.ts";
 
 const WEBHOOK_SECRET = "X-Telegram-Bot-Api-Secret-Token";
 
@@ -13,7 +14,7 @@ function reply(chatId: string, text: string) {
   return json({ method: "sendMessage", chat_id: chatId, text });
 }
 
-export async function telegramWebhook(request: Request, env: Env, now: number) {
+export async function telegramWebhook(request: Request, env: Env, now: number, ctx?: ExecutionContext) {
   if (request.method !== "POST") return json({ error: "Use POST." }, 405);
   if (!sameSecret(env.TELEGRAM_WEBHOOK_SECRET, request.headers.get(WEBHOOK_SECRET))) {
     return json({ error: "Unauthorized" }, 401);
@@ -39,7 +40,7 @@ export async function telegramWebhook(request: Request, env: Env, now: number) {
   if (action === "whoami" && (!env.TELEGRAM_OWNER_ID || env.TELEGRAM_OWNER_ID === userId)) {
     return reply(chatId, `Your Telegram user ID is ${userId}.`);
   }
-  if (env.TELEGRAM_OWNER_ID !== userId || !action) return json({ ok: true });
+  if (env.TELEGRAM_OWNER_ID !== userId || !text) return json({ ok: true });
 
   try {
     if (action === "start") {
@@ -49,7 +50,7 @@ export async function telegramWebhook(request: Request, env: Env, now: number) {
         ? "Open the dashboard from the bot menu. Use /habits, /log or /today."
         : "Set your timezone with /timezone Asia/Jerusalem, or open the dashboard from the bot menu.");
     }
-    if (!["timezone", "habits", "log", "today"].includes(action)) return json({ ok: true });
+    if (action && !["timezone", "habits", "log", "today", "clarify"].includes(action)) return json({ ok: true });
     const owner = await readOwner(env.DB, userId);
     if (!owner?.chat_id) return reply(chatId, "Send /start first.");
     if (action === "timezone") {
@@ -57,6 +58,27 @@ export async function telegramWebhook(request: Request, env: Env, now: number) {
       return accepted ? reply(chatId, `Timezone saved. Your dashboard uses ${args}.`) : json({ ok: true });
     }
     if (!owner.timezone) return reply(chatId, "Set your timezone first. Example /timezone Asia/Jerusalem");
+    if (!action || action === "clarify") {
+      if (!owner.ai_logging) return reply(chatId, "Use /log 12 Walk or enable AI logging in Tracker Settings.");
+      const originalUpdate = String(update.update_id);
+      let jobId = originalUpdate;
+      let added: boolean;
+      if (action === "clarify") {
+        const match = /^(\d+)\s+([\s\S]+)$/.exec(args);
+        if (!match) return reply(chatId, "Use /clarify with the entry number and your answer.");
+        jobId = match[1];
+        added = await answerLanguage(env.DB, userId, jobId, originalUpdate, match[2], now);
+        if (!added) return json({ ok: true });
+      } else {
+        added = await queueLanguage(env.DB, userId, jobId, text, owner.timezone, date * 1000, now);
+      }
+      if (added) {
+        const processing = processLanguage(env, userId, jobId, now).catch(() => console.error("language_job_failed"));
+        if (ctx) ctx.waitUntil(processing);
+        else await processing;
+      }
+      return json({ ok: true });
+    }
     const today = localDate(now, owner.timezone);
     const data = await trackerData(env.DB, userId);
 

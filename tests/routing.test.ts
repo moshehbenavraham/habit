@@ -88,7 +88,12 @@ test("Telegram and Mini App share entries, preserve ownership, and deduplicate r
   assert.match((await (await bot("/timezone Asia/Jerusalem", 8)).json() as { text: string }).text, /Timezone saved/);
   assert.equal((await web("preferences", "PUT", { timezone: "UTC", weekStartsOn: 0 })).status, 200);
   assert.deepEqual(await (await bot("/timezone Asia/Jerusalem", 8)).json(), { ok: true });
-  const current = async () => (await (await web("dashboard")).json() as { preferences: unknown }).preferences;
+  const current = async () => {
+    const { preferences: { timezone, weekStartsOn } } = await (await web("dashboard")).json() as {
+      preferences: { timezone: string; weekStartsOn: number };
+    };
+    return { timezone, weekStartsOn };
+  };
   assert.deepEqual(await current(), { timezone: "UTC", weekStartsOn: 0 });
   assert.match((await (await bot("/timezone Asia/Jerusalem", 9)).json() as { text: string }).text, /Timezone saved/);
   assert.deepEqual(await current(), { timezone: "Asia/Jerusalem", weekStartsOn: 0 });

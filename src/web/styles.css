@@ -55,7 +55,8 @@ fieldset { min-width: 0; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .weekdays { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .weekdays label { display: flex; gap: 5px; align-items: center; }
-.weekdays input { accent-color: var(--accent); }
+.weekdays input, .checkbox-row input { accent-color: var(--accent); }
+.editor .checkbox-row { display: flex; align-items: center; gap: 8px; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
 .actions button:not(.primary) { min-height: 36px; }
 .muted { color: var(--muted); }
