@@ -11,6 +11,7 @@ export interface Dashboard extends TrackerData {
     weekStartsOn: 0 | 1;
     aiLogging: boolean;
     aiVoice: boolean;
+    aiCoaching: boolean;
   };
 }
 
