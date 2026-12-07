@@ -2,7 +2,7 @@ import { isTimezone } from "../domain/calendar.ts";
 import type { Owner } from "../domain/habits.ts";
 import { nextOccurrence } from "../domain/scheduling.ts";
 import type { Schedule } from "../domain/scheduling.ts";
-import { AFTER_DELETION, InputError, isAfterDeletion, readOwner } from "./data.ts";
+import { AFTER_DELETION, InputError, isAfterDeletion, readOwner, requireCurrentSession } from "./data.ts";
 
 // Keep new configurations within the normal one-per-minute delivery budget.
 export const MAX_SCHEDULES = 12;
@@ -28,6 +28,7 @@ const STALE = "This schedule changed. Refresh the dashboard and try again.";
 
 export async function saveSchedule(
   db: D1Database, owner: Owner, now: number, input: Record<string, unknown>, id?: string,
+  issuedAt: number | null = null,
 ) {
   const { kind, habitId, minute, weekdays, revision } = input;
   const timezone = owner.timezone;
@@ -47,8 +48,9 @@ export async function saveSchedule(
   const canSave = `
     EXISTS (SELECT 1 FROM owners WHERE id = ? AND timezone = ? AND week_starts_on = ?)
       AND (? IS NULL OR EXISTS (SELECT 1 FROM habits WHERE owner_id = ? AND id = ? AND archived_on IS NULL))
+      AND ${AFTER_DELETION}
   `;
-  const guard = [owner.id, timezone, owner.week_starts_on, target, owner.id, target];
+  const guard = [owner.id, timezone, owner.week_starts_on, target, owner.id, target, issuedAt];
   const mutation = id ? db.prepare(`
     UPDATE schedules SET kind = ?, habit_id = ?, minute = ?, weekdays = ?, timezone = ?, revision = revision + 1,
       snoozed_until = NULL, next_due_at = ?, next_due_on = ?
@@ -64,17 +66,24 @@ export async function saveSchedule(
     mutation,
     db.prepare("UPDATE owners SET schedule_revision = schedule_revision + 1 WHERE id = ? AND changes() = 1").bind(owner.id),
   ]);
-  if (saved.meta.changes !== 1) throw new InputError(id ? STALE : "The habit is unavailable, preferences changed, or the schedule limit was reached.");
+  if (saved.meta.changes !== 1) {
+    await requireCurrentSession(db, issuedAt);
+    throw new InputError(id ? STALE : "The habit is unavailable, preferences changed, or the schedule limit was reached.");
+  }
   return scheduleId;
 }
 
 export async function controlSchedule(
   db: D1Database, owner: Owner, id: string, action: unknown, revision: unknown, now: number,
+  issuedAt: number | null = null,
 ) {
   const schedule = await db.prepare(`
     SELECT * FROM schedules WHERE owner_id = ? AND id = ? AND canceled = 0
   `).bind(owner.id, id).first<Schedule>();
-  if (!schedule || schedule.revision !== revision || schedule.timezone !== owner.timezone) throw new InputError(STALE);
+  if (!schedule || schedule.revision !== revision || schedule.timezone !== owner.timezone) {
+    await requireCurrentSession(db, issuedAt);
+    throw new InputError(STALE);
+  }
   if (action !== "snooze" && action !== "pause" && action !== "resume" && action !== "cancel") {
     throw new InputError("Choose a reminder action.");
   }
@@ -94,7 +103,7 @@ export async function controlSchedule(
         next_due_at = CASE WHEN ? THEN ? ELSE next_due_at END,
         next_due_on = CASE WHEN ? THEN ? ELSE next_due_on END,
         revision = revision + 1
-      WHERE owner_id = ? AND id = ? AND revision = ? AND canceled = 0
+      WHERE owner_id = ? AND id = ? AND revision = ? AND canceled = 0 AND ${AFTER_DELETION}
         AND (? = 0 OR (next_due_at = ? AND NOT EXISTS (
           SELECT 1 FROM reminder_deliveries WHERE owner_id = schedules.owner_id AND schedule_id = schedules.id
             AND schedule_revision = schedules.revision AND state = 'sending'
@@ -104,7 +113,7 @@ export async function controlSchedule(
             AND schedule_revision = ? AND state IN ('claimed', 'retry') AND ready_at = ?
         ))
     `).bind(Number(action === "resume" || action === "snooze"), Number(action === "cancel"), snoozed,
-      Number(action === "resume"), next.at, Number(action === "resume"), next.date, owner.id, id, revision,
+      Number(action === "resume"), next.at, Number(action === "resume"), next.date, owner.id, id, revision, issuedAt,
       Number(action === "snooze"), schedule.next_due_at, pending?.occurrence_key ?? null, owner.id, id,
       pending?.occurrence_key ?? null, revision, pending?.ready_at ?? null),
     db.prepare("UPDATE owners SET schedule_revision = schedule_revision + 1 WHERE id = ? AND changes() = 1").bind(owner.id),
@@ -114,12 +123,15 @@ export async function controlSchedule(
     `).bind(snoozed, snoozed + (schedule.kind === "habit" ? SNOOZE_MS : 4 * SNOOZE_MS),
       owner.id, id, pending.occurrence_key, revision)] : []),
   ]);
-  if (result.meta.changes !== 1) throw new InputError(STALE);
+  if (result.meta.changes !== 1) {
+    await requireCurrentSession(db, issuedAt);
+    throw new InputError(STALE);
+  }
 }
 
 export async function saveClockPreferences(
   db: D1Database, ownerId: string, timezone: unknown, startsOn: unknown, now: number,
-  telegramUpdate?: { id: number; sentAt: number },
+  telegramUpdate?: { id: number; sentAt: number }, issuedAt: number | null = null,
 ) {
   if (!isTimezone(timezone)) throw new InputError("Enter an IANA timezone such as Asia/Jerusalem.");
   if (telegramUpdate === undefined && startsOn !== 0 && startsOn !== 1) {
@@ -129,7 +141,10 @@ export async function saveClockPreferences(
   if (!owner) throw new InputError("Start the bot to set preferences.");
   const weekStart = telegramUpdate === undefined ? startsOn : owner.week_starts_on;
   const changed = owner.timezone !== timezone || owner.week_starts_on !== weekStart;
-  if (!changed && telegramUpdate === undefined) return true;
+  if (!changed && telegramUpdate === undefined) {
+    await requireCurrentSession(db, issuedAt);
+    return true;
+  }
 
   const sourceKey = telegramUpdate ? `timezone:${telegramUpdate.id}` : null;
   const receiptId = sourceKey ? crypto.randomUUID() : null;
@@ -141,15 +156,16 @@ export async function saveClockPreferences(
   const statements = [
     db.prepare(`
       UPDATE owners SET timezone = ?, week_starts_on = ?, schedule_revision = schedule_revision + 1
-      WHERE id = ? AND schedule_revision = ? AND (timezone IS NOT ? OR week_starts_on <> ?)
+      WHERE id = ? AND schedule_revision = ? AND (timezone IS NOT ? OR week_starts_on <> ?) AND ${AFTER_DELETION}
         AND (? IS NULL OR EXISTS (SELECT 1 FROM submissions WHERE owner_id = owners.id AND id = ?))
-    `).bind(timezone, weekStart, ownerId, owner.schedule_revision, timezone, weekStart, receiptId, receiptId),
+    `).bind(timezone, weekStart, ownerId, owner.schedule_revision, timezone, weekStart, issuedAt, receiptId, receiptId),
     db.prepare(`
       UPDATE schedules AS s SET timezone = ?, next_due_at = json_extract(event.value, '$.at'),
-        next_due_on = json_extract(event.value, '$.date'), revision = revision + 1
+        next_due_on = json_extract(event.value, '$.date'), revision = revision + 1,
+        snoozed_until = CASE WHEN s.timezone <> ? THEN NULL ELSE s.snoozed_until END
       FROM json_each(?) AS event WHERE s.owner_id = ? AND s.id = json_extract(event.value, '$.id')
         AND changes() = 1
-    `).bind(timezone, JSON.stringify(upcoming), ownerId),
+    `).bind(timezone, timezone, JSON.stringify(upcoming), ownerId),
   ];
   if (telegramUpdate) {
     statements.unshift(db.prepare(`
@@ -160,6 +176,7 @@ export async function saveClockPreferences(
   }
   const [result] = await db.batch(statements);
   if (result.meta.changes === 1) return true;
+  await requireCurrentSession(db, issuedAt);
   if (telegramUpdate && !await isAfterDeletion(db, telegramUpdate.sentAt)) return false;
   if (sourceKey && await db.prepare(`
     SELECT 1 FROM submissions WHERE owner_id = ? AND source = 'telegram' AND source_key = ?

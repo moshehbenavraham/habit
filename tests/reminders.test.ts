@@ -6,6 +6,7 @@ import { nextOccurrence, wallMinute } from "../src/domain/scheduling.ts";
 import type { DeliveryResult } from "../src/worker/bot-api.ts";
 import { readOwner, saveHabit, startOwner, validateLog, writeSubmission } from "../src/worker/data.ts";
 import worker from "../src/worker/index.ts";
+import { coachingConsent } from "../src/worker/coaching.ts";
 import { languageConsent, queueLanguage } from "../src/worker/language-jobs.ts";
 import type { Env } from "../src/worker/index.ts";
 import { claimReminders, deliverReminders, runReminders, sendAttempt } from "../src/worker/reminder-delivery.ts";
@@ -279,4 +280,43 @@ test("a recovery-priority tick processes language while a reminder remains due",
   await worker.scheduled({ cron: "* * * * *", scheduledTime: Math.floor(now / (5 * minute)) * 5 * minute, noRetry() {} }, env);
   assert.equal(calls, 1);
   assert.equal(await fx.status(id), null);
+});
+
+test("timezone changes clear the old local snooze without changing the new wall time", async (t) => {
+  const fx = await setup(t);
+  await saveClockPreferences(fx.db, ownerId, "Europe/London", 1, due - 2 * minute);
+  const id = await fx.create(await fx.habit("Walk"));
+  await fx.control(id, "snooze", due - minute);
+  const before = await fx.schedule(id);
+  assert.ok(before.snoozed_until && before.ready_at > before.next_due_at);
+  await saveClockPreferences(fx.db, ownerId, "Africa/Lagos", 1, due);
+  const after = await fx.schedule(id);
+  assert.equal(after.snoozed_until, null);
+  assert.equal(after.ready_at, wallMinute(today, 21 * 60, "Africa/Lagos"));
+  assert.ok(after.ready_at < before.ready_at);
+});
+
+test("weekly retry backoff starts after coaching and Telegram finish", async (t) => {
+  const fx = await setup(t);
+  await fx.habit("Walk");
+  await coachingConsent(fx.db, ownerId, true);
+  const id = await saveSchedule(fx.db, await fx.owner(), due - minute, {
+    kind: "weekly", minute: 21 * 60, weekdays: 2,
+  });
+  const realNow = Date.now.bind(Date);
+  let elapsed = 0;
+  const clock = t.mock.method(Date, "now", () => realNow() + elapsed);
+  const env = { ...fx.env, AI: { run: async () => {
+    elapsed += 12_000;
+    return { choices: [{ finish_reason: "stop", message: { content: '{"coaching":"Keep walking."}' } }] };
+  } } } as unknown as Env;
+  try {
+    await runReminders(env, due, async () => {
+      elapsed += 2000;
+      return { status: "limited", retryAfter: 30 };
+    });
+    assert.ok(await fx.retryTime(id) >= due + 44_000);
+  } finally {
+    clock.mock.restore();
+  }
 });

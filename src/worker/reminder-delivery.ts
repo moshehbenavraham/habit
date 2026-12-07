@@ -158,7 +158,7 @@ function finishAttempt(
 }
 
 export async function sendAttempt(
-  env: Env, owner: Owner, attempt: Attempt, now: number, deliver: typeof sendTelegram,
+  env: Env, owner: Owner, attempt: Attempt, now: number, deliver: typeof sendTelegram, started = Date.now(),
 ) {
   const db = env.DB;
   if (attempt.state === "sending") {
@@ -194,7 +194,6 @@ export async function sendAttempt(
   }
   const claimed = { ...attempt, state: "sending" as const, ready_at: now + MINUTE };
 
-  const sendStarted = Date.now();
   let receipt: DeliveryResult;
   try {
     receipt = await deliver(env.TELEGRAM_BOT_TOKEN, owner.chat_id, text);
@@ -205,7 +204,7 @@ export async function sendAttempt(
   if (receipt.status === "sent") {
     await finishAttempt(db, owner.id, claimed, "sent", receipt.messageId);
   } else if (receipt.status === "limited") {
-    const retryAt = now + Math.max(0, Date.now() - sendStarted) + receipt.retryAfter * 1000;
+    const retryAt = now + Math.max(0, Date.now() - started) + receipt.retryAfter * 1000;
     await finishAttempt(db, owner.id, claimed, retryAt <= attempt.deadline ? "retry" : "expired", null, retryAt);
   } else {
     await finishAttempt(db, owner.id, claimed, receipt.status);
@@ -217,7 +216,7 @@ export async function sendAttempt(
 }
 
 export async function deliverReminders(
-  env: Env, owner: Owner, now: number, deliver = sendTelegram, capacity = MAX_DUE_PER_TICK,
+  env: Env, owner: Owner, now: number, deliver = sendTelegram, capacity = MAX_DUE_PER_TICK, started = Date.now(),
 ) {
   const { results } = await env.DB.prepare(`
     SELECT d.schedule_id, d.occurrence_key, d.schedule_revision, d.due_on, d.deadline, d.ready_at, d.state,
@@ -228,10 +227,11 @@ export async function deliverReminders(
     WHERE d.owner_id = ? AND d.state IN ('claimed', 'retry', 'sending') AND d.ready_at <= ?
     ORDER BY d.ready_at LIMIT ?
   `).bind(owner.id, now, capacity).all<Attempt>();
-  for (const attempt of results) await sendAttempt(env, owner, attempt, now, deliver);
+  for (const attempt of results) await sendAttempt(env, owner, attempt, now, deliver, started);
 }
 
 export async function runReminders(env: Env, now: number, deliver = sendTelegram) {
+  const started = Date.now();
   if (!env.TELEGRAM_OWNER_ID || env.REMINDER_DELIVERY_PAUSED === "true") return false;
   const owner = await env.DB.prepare(`
     SELECT o.*, CASE WHEN s.id IS NOT NULL THEN json_object(
@@ -257,6 +257,6 @@ export async function runReminders(env: Env, now: number, deliver = sendTelegram
   const capacity = owner.legacy_capacity ? 2 : MAX_DUE_PER_TICK;
   const ready = !owner.due_schedule ? null : owner.legacy_capacity ? undefined : JSON.parse(owner.due_schedule) as Schedule;
   await claimReminders(env.DB, owner, now, ready, capacity);
-  await deliverReminders(env, owner, now, deliver, capacity);
+  await deliverReminders(env, owner, now, deliver, capacity, started);
   return true;
 }

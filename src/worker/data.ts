@@ -5,6 +5,8 @@ import type { Goal, Habit, HabitLog, Owner, TrackerData } from "../domain/habits
 const MAX_QUANTITY = 1_000_000;
 
 export class InputError extends Error {}
+export class DeletedSessionError extends Error {}
+export const REOPEN_TRACKER = "Reopen the Mini App from Telegram to continue.";
 
 export interface HabitInput {
   name: unknown;
@@ -53,6 +55,10 @@ export async function isAfterDeletion(db: D1Database, sentAt: number) {
   return !!await db.prepare(`SELECT 1 WHERE ${AFTER_DELETION}`).bind(sentAt).first();
 }
 
+export async function requireCurrentSession(db: D1Database, issuedAt: number | null) {
+  if (issuedAt !== null && !await isAfterDeletion(db, issuedAt)) throw new DeletedSessionError(REOPEN_TRACKER);
+}
+
 export function readOwner(db: D1Database, ownerId: string) {
   return db.prepare("SELECT * FROM owners WHERE id = ?").bind(ownerId).first<Owner>();
 }
@@ -90,7 +96,9 @@ export async function trackerData(
   return { habits: habits.results as Habit[], goals: goals.results as Goal[], logs: logs.results as HabitLog[] };
 }
 
-export async function saveHabit(db: D1Database, ownerId: string, day: string, input: HabitInput, id?: string) {
+export async function saveHabit(
+  db: D1Database, ownerId: string, day: string, input: HabitInput, id?: string, issuedAt: number | null = null,
+) {
   const name = label(input.name, "habit name", 80);
   const nameKey = name.toLowerCase();
   const unit = label(input.unit, "unit", 24);
@@ -109,21 +117,28 @@ export async function saveHabit(db: D1Database, ownerId: string, day: string, in
     if (habit.unit !== unit) throw new InputError("Create a new habit to use a different unit.");
   }
   const statement = id
-    ? db.prepare("UPDATE habits SET name = ?, name_key = ? WHERE owner_id = ? AND id = ? AND archived_on IS NULL")
-      .bind(name, nameKey, ownerId, habitId)
-    : db.prepare("INSERT INTO habits (id, owner_id, name, name_key, unit, active_from) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(habitId, ownerId, name, nameKey, unit, day);
+    ? db.prepare(`
+      UPDATE habits SET name = ?, name_key = ? WHERE owner_id = ? AND id = ? AND archived_on IS NULL AND ${AFTER_DELETION}
+    `).bind(name, nameKey, ownerId, habitId, issuedAt)
+    : db.prepare(`
+      INSERT INTO habits (id, owner_id, name, name_key, unit, active_from)
+      SELECT ?, ?, ?, ?, ?, ? WHERE ${AFTER_DELETION}
+    `).bind(habitId, ownerId, name, nameKey, unit, day, issuedAt);
   try {
     const [, goal] = await db.batch([
       statement,
       db.prepare(`
         INSERT INTO habit_goals (owner_id, habit_id, effective_from, period, target_milli, weekdays)
-        SELECT owner_id, id, ?, ?, ?, ? FROM habits WHERE owner_id = ? AND id = ? AND archived_on IS NULL
+        SELECT owner_id, id, ?, ?, ?, ? FROM habits
+        WHERE owner_id = ? AND id = ? AND archived_on IS NULL AND ${AFTER_DELETION}
         ON CONFLICT (owner_id, habit_id, effective_from) DO UPDATE SET
           period = excluded.period, target_milli = excluded.target_milli, weekdays = excluded.weekdays
-      `).bind(day, period, target, weekdays, ownerId, habitId),
+      `).bind(day, period, target, weekdays, ownerId, habitId, issuedAt),
     ]);
-    if (goal.meta.changes !== 1) throw new InputError("This habit is unavailable.");
+    if (goal.meta.changes !== 1) {
+      await requireCurrentSession(db, issuedAt);
+      throw new InputError("This habit is unavailable.");
+    }
   } catch (error) {
     if (error instanceof Error && error.message.includes("UNIQUE constraint failed: habits.owner_id, habits.name_key")) {
       throw new InputError("An active habit already uses that name.");
@@ -133,17 +148,21 @@ export async function saveHabit(db: D1Database, ownerId: string, day: string, in
   return habitId;
 }
 
-export async function archiveHabit(db: D1Database, ownerId: string, id: string, day: string) {
-  await db.batch([
+export async function archiveHabit(
+  db: D1Database, ownerId: string, id: string, day: string, issuedAt: number | null = null,
+) {
+  const [archived, canceled] = await db.batch([
     db.prepare(`
-      UPDATE habits SET archived_on = max(active_from, ?) WHERE owner_id = ? AND id = ? AND archived_on IS NULL
-    `).bind(day, ownerId, id),
+      UPDATE habits SET archived_on = max(active_from, ?)
+      WHERE owner_id = ? AND id = ? AND archived_on IS NULL AND ${AFTER_DELETION}
+    `).bind(day, ownerId, id, issuedAt),
     db.prepare(`
       UPDATE schedules SET enabled = 0, canceled = 1, revision = revision + 1
-      WHERE owner_id = ? AND habit_id = ? AND canceled = 0
-    `).bind(ownerId, id),
+      WHERE owner_id = ? AND habit_id = ? AND canceled = 0 AND ${AFTER_DELETION}
+    `).bind(ownerId, id, issuedAt),
     db.prepare("UPDATE owners SET schedule_revision = schedule_revision + 1 WHERE id = ? AND changes() > 0").bind(ownerId),
   ]);
+  if (archived.meta.changes === 0 && canceled.meta.changes === 0) await requireCurrentSession(db, issuedAt);
 }
 
 export function validateLog(habits: Habit[], input: LogInput, today: string): LogEvent {
@@ -218,6 +237,7 @@ export async function writeSubmission(
 
 export async function correctLog(
   db: D1Database, ownerId: string, id: string, quantity: unknown, date: unknown, today: string,
+  issuedAt: number | null = null,
 ) {
   const dateError = "Choose a date when the habit was active, up to today.";
   if (!isLocalDate(date)) throw new InputError(dateError);
@@ -225,18 +245,21 @@ export async function correctLog(
     UPDATE habit_logs
     SET quantity_milli = ?, occurred_at = CASE WHEN credited_on = ? THEN occurred_at ELSE NULL END,
       credited_on = ?
-    WHERE owner_id = ? AND id = ?
+    WHERE owner_id = ? AND id = ? AND ${AFTER_DELETION}
       AND (credited_on = ? OR (? <= ? AND EXISTS (
         SELECT 1 FROM habits h WHERE h.owner_id = habit_logs.owner_id AND h.id = habit_logs.habit_id
           AND h.active_from <= ? AND (h.archived_on IS NULL OR h.archived_on > ?)
       )))
-  `).bind(quantityMilli(quantity), date, date, ownerId, id, date, date, today, date, date).run();
+  `).bind(quantityMilli(quantity), date, date, ownerId, id, issuedAt, date, date, today, date, date).run();
   if (result.meta.changes === 0) {
+    await requireCurrentSession(db, issuedAt);
     const log = await db.prepare("SELECT 1 FROM habit_logs WHERE owner_id = ? AND id = ?").bind(ownerId, id).first();
     throw new InputError(log ? dateError : "This entry is unavailable.");
   }
 }
 
-export async function removeLog(db: D1Database, ownerId: string, id: string) {
-  await db.prepare("DELETE FROM habit_logs WHERE owner_id = ? AND id = ?").bind(ownerId, id).run();
+export async function removeLog(db: D1Database, ownerId: string, id: string, issuedAt: number | null = null) {
+  const result = await db.prepare(`DELETE FROM habit_logs WHERE owner_id = ? AND id = ? AND ${AFTER_DELETION}`)
+    .bind(ownerId, id, issuedAt).run();
+  if (result.meta.changes === 0) await requireCurrentSession(db, issuedAt);
 }

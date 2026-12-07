@@ -1,5 +1,5 @@
 import { dashboardApi } from "./api.ts";
-import { InputError } from "./data.ts";
+import { DeletedSessionError, InputError } from "./data.ts";
 import { json } from "./http.ts";
 import { telegramWebhook } from "./telegram.ts";
 import { recoverLanguage } from "./language-jobs.ts";
@@ -28,6 +28,7 @@ export default {
       if (pathname === "/api") return json({ error: "Not found" }, 404);
       return await env.ASSETS.fetch(request);
     } catch (error) {
+      if (error instanceof DeletedSessionError) return json({ error: error.message }, 401);
       if (error instanceof InputError) return json({ error: error.message }, 400);
       console.error(pathname === "/telegram/webhook" ? "webhook_failure" : "request_failure");
       return json({ error: "Temporarily unavailable. Retry shortly." }, 503);
@@ -37,7 +38,7 @@ export default {
     if (env.MAINTENANCE_MODE === "true") return;
     const now = Date.now();
     if (Math.floor(event.scheduledTime / 60_000) % 5 === 0) {
-      if (!await recoverLanguage(env, now)) await runReminders(env, now);
+      if (!await recoverLanguage(env, now)) await runReminders(env, Date.now());
     } else if (!await runReminders(env, now)) {
       await recoverLanguage(env, now);
     }

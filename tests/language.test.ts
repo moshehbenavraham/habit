@@ -181,3 +181,42 @@ test("model validation matches words and digits to the amount and rejects unstat
   assert.throws(() => modelContent({ choices: [{ finish_reason: "length", message: { content: "{}" } }] }), /model_output/);
   assert.equal(modelContent({ choices: [{ finish_reason: "stop", message: { content: "```json {}```" } }] }), "{}");
 });
+
+test("explicit month dates are accepted without treating the date as an amount", async () => {
+  const habit = { id: "walk", name: "Walk", unit: "minutes", active_from: "2025-01-01", archived_on: null };
+  const interpret = (text: string, date: string, quantity: number, answer: string | null = null, originalAt = now) =>
+    interpretLog({ run: async () => ({
+      choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+        status: "events", events: [{ habitId: habit.id, quantity, unit: habit.unit, date, evidence: text }],
+      }) } }],
+    }) } as unknown as Ai, { text, answer, original_at: originalAt, timezone }, [habit], originalAt);
+  assert.equal((await interpret("walked 20 minutes on December 6", "2026-12-06", 20)).status, "events");
+  assert.equal((await interpret("walked 20 minutes on 6 December 2026", "2026-12-06", 20)).status, "events");
+  assert.equal((await interpret("walked 20 minutes", "2026-12-06", 20, "December 6")).status, "events");
+  assert.equal((await interpret("walked 20 minutes on December 30", "2025-12-30", 20,
+    null, Date.parse("2026-01-02T12:00:00Z"))).status, "events");
+  assert.equal((await interpret("walked minutes on December 6", "2026-12-06", 6)).status, "clarify");
+  assert.equal((await interpret("walked 20 minutes on December 6", "2026-12-05", 20)).status, "clarify");
+});
+
+test("a clarification applies to the only incomplete event in a multi-event check-in", async () => {
+  const base = { active_from: "2026-12-01", archived_on: null };
+  const habits = [
+    { ...base, id: "walk", name: "Walk", unit: "minutes" },
+    { ...base, id: "stretch", name: "Stretch", unit: "check-ins" },
+    { ...base, id: "run", name: "Run", unit: "minutes" },
+  ];
+  const interpret = (text: string, answer: string, candidates: [string, number, string, string][]) =>
+    interpretLog({ run: async () => ({
+      choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+        status: "events", events: candidates.map(([habitId, quantity, unit, evidence]) =>
+          ({ habitId, quantity, unit, evidence, date: "2026-12-07" })),
+      }) } }],
+    }) } as unknown as Ai, { text, answer, original_at: now, timezone }, habits, now);
+  const result = await interpret("walked 20 and stretched", "minutes",
+    [["walk", 20, "minutes", "walked 20"], ["stretch", 1, "check-ins", "stretched"]]);
+  assert.equal(result.status, "events");
+  if (result.status === "events") assert.deepEqual(result.events.map((event) => event.quantityMilli), [20_000, 1000]);
+  assert.equal((await interpret("walked 20 and ran 5", "minutes",
+    [["walk", 20, "minutes", "walked 20"], ["run", 5, "minutes", "ran 5"]])).status, "clarify");
+});
