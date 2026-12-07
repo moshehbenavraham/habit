@@ -99,8 +99,7 @@ export async function interpretLog(ai: Ai, input: ModelInput, habits: Habit[], n
       return { status: "clarify", question: `What was the amount for ${habit.name} in ${habit.unit}?` };
     }
     const unit = habit.unit.toLowerCase();
-    if (unit !== "check-ins" && (!hasUnit(candidate.evidence, unit) ||
-      !/\d/.test(candidate.evidence))) {
+    if (unit !== "check-ins" && !hasUnit(candidate.evidence, unit)) {
       return { status: "clarify", question: `What was the amount for ${habit.name} in ${habit.unit}?` };
     }
     try {

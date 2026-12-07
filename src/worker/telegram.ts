@@ -8,6 +8,7 @@ import { json, jsonObject, record } from "./http.ts";
 import type { Env } from "./index.ts";
 import { answerLanguage, processLanguage, queueLanguage } from "./language-jobs.ts";
 import { saveClockPreferences } from "./schedules.ts";
+import { voiceFileId } from "./voice.ts";
 
 const WEBHOOK_SECRET = "X-Telegram-Bot-Api-Secret-Token";
 
@@ -41,7 +42,8 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
   if (action === "whoami" && (!env.TELEGRAM_OWNER_ID || env.TELEGRAM_OWNER_ID === userId)) {
     return reply(chatId, `Your Telegram user ID is ${userId}.`);
   }
-  if (env.TELEGRAM_OWNER_ID !== userId || !text) return json({ ok: true });
+  const voice = record(message?.voice);
+  if (env.TELEGRAM_OWNER_ID !== userId || (!text && !voice)) return json({ ok: true });
 
   try {
     if (action === "start") {
@@ -60,7 +62,8 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
     }
     if (!owner.timezone) return reply(chatId, "Set your timezone first. Example /timezone Asia/Jerusalem");
     if (!action || action === "clarify") {
-      if (!owner.ai_logging) return reply(chatId, "Use /log 12 Walk or enable AI logging in Tracker Settings.");
+      if (!owner.ai_logging) return reply(chatId, "Use /log 12 Walk or enable AI logging for text and voice in Tracker Settings.");
+      if (voice && !owner.ai_voice) return reply(chatId, "Enable voice check-ins in Tracker Settings, send text, or use /log.");
       const originalUpdate = String(update.update_id);
       let jobId = originalUpdate;
       let added: boolean;
@@ -71,7 +74,8 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
         added = await answerLanguage(env.DB, userId, jobId, originalUpdate, match[2], now);
         if (!added) return json({ ok: true });
       } else {
-        added = await queueLanguage(env.DB, userId, jobId, text, owner.timezone, date * 1000, now);
+        const voiceId = voice ? voiceFileId(voice) : null;
+        added = await queueLanguage(env.DB, userId, jobId, text || null, owner.timezone, date * 1000, now, voiceId);
       }
       if (added) {
         ctx?.waitUntil(processLanguage(env, userId, jobId, now).catch(() => console.error("language_job_failed")));

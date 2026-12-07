@@ -10,6 +10,7 @@ export interface Dashboard extends TrackerData {
     timezone: string | null;
     weekStartsOn: 0 | 1;
     aiLogging: boolean;
+    aiVoice: boolean;
   };
 }
 

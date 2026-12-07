@@ -165,6 +165,7 @@ export async function writeSubmission(
       WHERE (? = 0 OR EXISTS (
         SELECT 1 FROM language_jobs j JOIN owners o ON o.id = j.owner_id
         WHERE j.owner_id = ? AND j.update_id = ? AND j.state = 'accepted' AND o.ai_logging = 1
+          AND (j.uses_voice = 0 OR o.ai_voice = 1)
       )) AND NOT EXISTS (
         SELECT 1 FROM json_each(?) AS event
         LEFT JOIN habits h ON h.id = json_extract(event.value, '$.habitId') AND h.owner_id = ?

@@ -1,4 +1,6 @@
+import { withDeadline } from "./ai-timeout.ts";
 import { sendTelegram } from "./bot-api.ts";
+import { transcribeVoice } from "./voice.ts";
 import { InputError, readOwner, trackerData, writeSubmission } from "./data.ts";
 import type { LogEvent } from "./data.ts";
 import type { Env } from "./index.ts";
@@ -14,6 +16,8 @@ interface Job {
   owner_id: string;
   state: "pending" | "working" | "clarify" | "accepted" | "finished";
   text: string | null;
+  voice_file_id: string | null;
+  uses_voice: 0 | 1;
   answer: string | null;
   answer_id: string | null;
   original_at: number;
@@ -23,27 +27,31 @@ interface Job {
   interpretation: string | null;
 }
 
-export async function languageConsent(db: D1Database, ownerId: string, enabled: unknown) {
-  if (typeof enabled !== "boolean") throw new InputError("Choose whether to enable AI logging.");
+export async function languageConsent(db: D1Database, ownerId: string, enabled: unknown, voice: unknown = false) {
+  if (typeof enabled !== "boolean" || typeof voice !== "boolean") throw new InputError("Choose whether to enable text and voice AI logging.");
+  const voiceEnabled = enabled && voice;
   await db.batch([
-    db.prepare("UPDATE owners SET ai_logging = ? WHERE id = ?").bind(Number(enabled), ownerId),
+    db.prepare("UPDATE owners SET ai_logging = ?, ai_voice = ? WHERE id = ?").bind(Number(enabled), Number(voiceEnabled), ownerId),
     db.prepare(`
-      UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, interpretation = NULL
-      WHERE owner_id = ? AND state <> 'finished' AND ? = 0
-    `).bind(ownerId, Number(enabled)),
+      UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL
+      WHERE owner_id = ? AND state <> 'finished' AND (? = 0 OR (uses_voice = 1 AND ? = 0))
+    `).bind(ownerId, Number(enabled), Number(voiceEnabled)),
   ]);
 }
 
 export async function queueLanguage(
-  db: D1Database, ownerId: string, updateId: string, text: string, timezone: string,
-  originalAt: number, now: number,
+  db: D1Database, ownerId: string, updateId: string, text: string | null, timezone: string,
+  originalAt: number, now: number, voiceId: string | null = null,
 ) {
-  if (text.length > INPUT_LIMIT) throw new InputError(`Limit text entries to ${INPUT_LIMIT} characters.`);
+  if (text && text.length > INPUT_LIMIT) throw new InputError(`Limit text entries to ${INPUT_LIMIT} characters.`);
   const result = await db.prepare(`
-    INSERT INTO language_jobs (owner_id, update_id, original_at, timezone, text, state, available_at, expires_at)
-    SELECT ?, ?, ?, ?, ?, 'pending', ?, ? FROM owners WHERE id = ? AND ai_logging = 1
+    INSERT INTO language_jobs
+      (owner_id, update_id, original_at, timezone, text, voice_file_id, uses_voice, state, available_at, expires_at)
+    SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ? FROM owners
+    WHERE id = ? AND ai_logging = 1 AND (? = 0 OR ai_voice = 1)
     ON CONFLICT (owner_id, update_id) DO NOTHING
-  `).bind(ownerId, updateId, originalAt, timezone, text, now, now + RETENTION_MS, ownerId).run();
+  `).bind(ownerId, updateId, originalAt, timezone, text, voiceId, Number(!!voiceId),
+    now, now + RETENTION_MS, ownerId, Number(!!voiceId)).run();
   return result.meta.changes === 1;
 }
 
@@ -62,14 +70,14 @@ export async function answerLanguage(
 
 async function closeJob(db: D1Database, job: Job) {
   const result = await db.prepare(`
-    UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, interpretation = NULL
+    UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL
     WHERE owner_id = ? AND update_id = ? AND state = ? AND available_at = ?
   `).bind(job.owner_id, job.update_id, job.state, job.available_at).run();
   return result.meta.changes === 1;
 }
 
 export async function processLanguage(
-  env: Env, ownerId: string, updateId: string, now: number, deliver = sendTelegram,
+  env: Env, ownerId: string, updateId: string, now: number, deliver = sendTelegram, readVoice = transcribeVoice,
 ) {
   const { DB: db } = env;
   let job = await db.prepare(`
@@ -97,23 +105,34 @@ export async function processLanguage(
       if (expired && await closeJob(db, expired)) await notify(`AI logging was interrupted. ${MANUAL}`);
       return;
     }
-    if (!job.text) return;
-
     const { habits } = await trackerData(db, ownerId);
-    if (!(await readOwner(db, ownerId))?.ai_logging) return;
+    const lease = job.available_at;
+    const hasConsent = async () => !!await db.prepare(`
+      SELECT 1 FROM language_jobs j JOIN owners o ON o.id = j.owner_id
+      WHERE j.owner_id = ? AND j.update_id = ? AND j.state = 'working' AND j.available_at = ?
+        AND o.ai_logging = 1 AND (j.uses_voice = 0 OR o.ai_voice = 1)
+    `).bind(ownerId, updateId, lease).first();
+    if (!await hasConsent()) return;
     const begin = Date.now();
     let result;
     try {
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      try {
-        result = await Promise.race([
-          interpretLog(env.AI, { ...job, text: job.text }, habits, now),
-          new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("model_timeout")), 20_000); }),
-        ]);
-      } finally {
-        clearTimeout(timeout);
+      let text = job.text;
+      if (!text && job.voice_file_id) {
+        text = await withDeadline(readVoice(env.AI, token, job.voice_file_id, hasConsent), 16_000);
+        const persisted = await db.prepare(`
+          UPDATE language_jobs SET text = ?, voice_file_id = NULL
+          WHERE owner_id = ? AND update_id = ? AND state = 'working' AND available_at = ?
+        `).bind(text, ownerId, updateId, job.available_at).run();
+        if (persisted.meta.changes !== 1) return;
       }
-    } catch {
+      if (!text) throw new InputError("No text could be read from the entry.");
+      if (!await hasConsent()) return;
+      result = await withDeadline(interpretLog(env.AI, { ...job, text }, habits, now), 16_000);
+    } catch (error) {
+      if (error instanceof InputError) {
+        if (await closeJob(db, job)) await notify(`${error.message} ${MANUAL}`);
+        return;
+      }
       console.log("language_unavailable", Date.now() - begin);
       if (job.attempts >= MAX_TRIES) {
         if (await closeJob(db, job)) await notify(`AI logging is temporarily unavailable. ${MANUAL}`);
@@ -168,7 +187,7 @@ export async function recoverLanguage(env: Env, now: number) {
   const ownerId = env.TELEGRAM_OWNER_ID;
   if (!ownerId) return;
   await env.DB.prepare(`
-    UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, interpretation = NULL
+    UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL
     WHERE owner_id = ? AND state <> 'finished' AND expires_at <= ?
   `).bind(ownerId, now).run();
   const { results } = await env.DB.prepare(`
