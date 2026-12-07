@@ -1,6 +1,8 @@
-import { isLocalDate } from "../domain/calendar.ts";
+import { isLocalDate, isTimezone } from "../domain/calendar.ts";
 import { activeOn } from "../domain/habits.ts";
 import type { Goal, Habit, HabitLog, Owner, TrackerData } from "../domain/habits.ts";
+
+const MAX_QUANTITY = 1_000_000;
 
 export class InputError extends Error {}
 
@@ -39,10 +41,16 @@ function label(value: unknown, name: string, max: number): string {
 
 export function quantityMilli(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) ||
-    value < 0.001 || value > 1_000_000 || value !== Number(value.toFixed(3))) {
+    value < 0.001 || value > MAX_QUANTITY || value !== Number(value.toFixed(3))) {
     throw new InputError("Enter a positive quantity up to 1,000,000 with at most three decimal places.");
   }
   return Math.round(value * 1000);
+}
+
+export const AFTER_DELETION = "NOT EXISTS (SELECT 1 FROM deletion_checkpoint WHERE id = 1 AND deleted_at >= ?)";
+
+export async function isAfterDeletion(db: D1Database, sentAt: number) {
+  return !!await db.prepare(`SELECT 1 WHERE ${AFTER_DELETION}`).bind(sentAt).first();
 }
 
 export function readOwner(db: D1Database, ownerId: string) {
@@ -52,7 +60,7 @@ export function readOwner(db: D1Database, ownerId: string) {
 export async function startOwner(db: D1Database, ownerId: string, chatId: string, sentAt = Date.now()) {
   await db.prepare(`
     INSERT INTO owners (id, chat_id) SELECT ?, ?
-    WHERE NOT EXISTS (SELECT 1 FROM deletion_checkpoint WHERE id = 1 AND deleted_at >= ?)
+    WHERE ${AFTER_DELETION}
     ON CONFLICT (id) DO UPDATE SET chat_id = excluded.chat_id, delivery_enabled = 1
     WHERE chat_id IS NOT excluded.chat_id OR delivery_enabled = 0
   `).bind(ownerId, chatId, sentAt).run();
@@ -164,28 +172,36 @@ export function logInserts(
 
 export async function writeSubmission(
   db: D1Database, ownerId: string, source: "telegram" | "dashboard", sourceKey: string,
-  events: LogEvent[], now: number, requiresConsent = false,
+  events: LogEvent[], now: number, requiresConsent = false, requestAt: number | null = null,
 ): Promise<boolean> {
-  const id = crypto.randomUUID();
   if (events.length < 1 || events.length > 8) throw new InputError("Log one to eight events at a time.");
+  for (const event of events) {
+    if (!isLocalDate(event.date) || !isTimezone(event.timezone) ||
+      !Number.isInteger(event.quantityMilli) || event.quantityMilli < 1 || event.quantityMilli > MAX_QUANTITY * 1000 ||
+      (event.occurredAt !== null && !Number.isSafeInteger(event.occurredAt))) {
+      throw new InputError("Invalid check-in event.");
+    }
+  }
+  const id = crypto.randomUUID();
   const interpretation = JSON.stringify(events);
+  const eligibleJob = `
+    SELECT 1 FROM language_jobs j JOIN owners o ON o.id = j.owner_id
+    WHERE j.owner_id = ? AND j.update_id = ? AND j.state = 'accepted' AND j.expires_at > ? AND o.ai_logging = 1
+      AND (j.uses_voice = 0 OR o.ai_voice = 1)
+  `;
   const results = await db.batch([
     db.prepare(`
       INSERT INTO submissions (id, owner_id, source, source_key, state, interpretation, created_at)
       SELECT ?, ?, ?, ?, 'accepted', ?, ?
-      WHERE (? = 0 OR EXISTS (
-        SELECT 1 FROM language_jobs j JOIN owners o ON o.id = j.owner_id
-        WHERE j.owner_id = ? AND j.update_id = ? AND j.state = 'accepted' AND o.ai_logging = 1
-          AND (j.uses_voice = 0 OR o.ai_voice = 1)
-      )) AND NOT EXISTS (
+      WHERE ${AFTER_DELETION} AND (? = 0 OR EXISTS (${eligibleJob})) AND NOT EXISTS (
         SELECT 1 FROM json_each(?) AS event
         LEFT JOIN habits h ON h.id = json_extract(event.value, '$.habitId') AND h.owner_id = ?
         WHERE h.id IS NULL OR h.active_from > json_extract(event.value, '$.date')
           OR h.archived_on <= json_extract(event.value, '$.date')
       )
       ON CONFLICT (owner_id, source, source_key) DO NOTHING
-    `).bind(id, ownerId, source, sourceKey, interpretation, now, Number(requiresConsent), ownerId,
-      sourceKey, interpretation, ownerId),
+    `).bind(id, ownerId, source, sourceKey, interpretation, now, requestAt, Number(requiresConsent), ownerId,
+      sourceKey, now, interpretation, ownerId),
     ...logInserts(db, ownerId, id, events),
     db.prepare("UPDATE submissions SET state = 'complete' WHERE owner_id = ? AND id = ?").bind(ownerId, id),
   ]);
@@ -193,28 +209,32 @@ export async function writeSubmission(
   const existing = await db.prepare(
     "SELECT 1 FROM submissions WHERE owner_id = ? AND source = ? AND source_key = ?",
   ).bind(ownerId, source, sourceKey).first();
-  if (!existing) throw new InputError("A habit is no longer available for the chosen date.");
-  return false;
+  if (existing || (requestAt !== null && !await isAfterDeletion(db, requestAt))) return false;
+  if (requiresConsent && !await db.prepare(eligibleJob).bind(ownerId, sourceKey, now).first()) {
+    throw new InputError("AI logging is no longer authorized for this entry.");
+  }
+  throw new InputError("A habit is no longer available for the chosen date.");
 }
 
 export async function correctLog(
   db: D1Database, ownerId: string, id: string, quantity: unknown, date: unknown, today: string,
 ) {
-  const log = await db.prepare(`
-    SELECT l.habit_id, h.active_from, h.archived_on
-    FROM habit_logs l JOIN habits h ON l.owner_id = h.owner_id AND l.habit_id = h.id
-    WHERE l.owner_id = ? AND l.id = ?
-  `).bind(ownerId, id).first<Pick<Habit, "active_from" | "archived_on"> & { habit_id: string }>();
-  if (!log) throw new InputError("This entry is unavailable.");
-  if (!isLocalDate(date) || date > today || date < log.active_from || (log.archived_on && date > log.archived_on)) {
-    throw new InputError("Choose a date when the habit was active, up to today.");
-  }
-  await db.prepare(`
+  const dateError = "Choose a date when the habit was active, up to today.";
+  if (!isLocalDate(date) || date > today) throw new InputError(dateError);
+  const result = await db.prepare(`
     UPDATE habit_logs
     SET quantity_milli = ?, occurred_at = CASE WHEN credited_on = ? THEN occurred_at ELSE NULL END,
       credited_on = ?
     WHERE owner_id = ? AND id = ?
-  `).bind(quantityMilli(quantity), date, date, ownerId, id).run();
+      AND (credited_on = ? OR EXISTS (
+        SELECT 1 FROM habits h WHERE h.owner_id = habit_logs.owner_id AND h.id = habit_logs.habit_id
+          AND h.active_from <= ? AND (h.archived_on IS NULL OR h.archived_on > ?)
+      ))
+  `).bind(quantityMilli(quantity), date, date, ownerId, id, date, date, date).run();
+  if (result.meta.changes === 0) {
+    const log = await db.prepare("SELECT 1 FROM habit_logs WHERE owner_id = ? AND id = ?").bind(ownerId, id).first();
+    throw new InputError(log ? dateError : "This entry is unavailable.");
+  }
 }
 
 export async function removeLog(db: D1Database, ownerId: string, id: string) {

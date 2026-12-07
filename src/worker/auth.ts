@@ -18,7 +18,7 @@ async function hmacKey(secret: Uint8Array<ArrayBuffer>) {
   return crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
 
-export async function verifyInitData(raw: string, botToken: string, now: number): Promise<string | null> {
+export async function verifyInitData(raw: string, botToken: string, now: number): Promise<{ id: string; issuedAt: number } | null> {
   if (!botToken || !raw || raw.length > 8192) return null;
   const params = new URLSearchParams(raw);
   const fields = new Map<string, string>();
@@ -40,7 +40,8 @@ export async function verifyInitData(raw: string, botToken: string, now: number)
     return null;
   }
   try {
-    return telegramId(JSON.parse(fields.get("user") ?? "null")?.id);
+    const id = telegramId(JSON.parse(fields.get("user") ?? "null")?.id);
+    return id ? { id, issuedAt: Number(authDate) * 1000 } : null;
   } catch {
     return null;
   }

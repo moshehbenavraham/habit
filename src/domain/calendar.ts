@@ -30,12 +30,14 @@ export function isTimezone(value: unknown): value is string {
 }
 
 export function localDate(instant: number, timezone: string): string {
-  let formatter = dateFormatters.get(timezone);
+  const key = timezone.toLowerCase();
+  let formatter = dateFormatters.get(key);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat("en-CA", {
       timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
     });
-    dateFormatters.set(timezone, formatter);
+    if (dateFormatters.size >= 32) dateFormatters.clear();
+    dateFormatters.set(key, formatter);
   }
   const value = formatter.format(instant);
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;

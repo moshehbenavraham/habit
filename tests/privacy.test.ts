@@ -5,9 +5,11 @@ import { readOwner, saveHabit, startOwner, validateLog, writeSubmission } from "
 import type { Env } from "../src/worker/index.ts";
 import worker from "../src/worker/index.ts";
 import { languageConsent, queueLanguage } from "../src/worker/language-jobs.ts";
+import { deleteOwnerData } from "../src/worker/privacy.ts";
+import { telegramWebhook } from "../src/worker/telegram.ts";
 import { claimReminders, runReminders } from "../src/worker/reminder-delivery.ts";
 import { saveClockPreferences, saveSchedule } from "../src/worker/schedules.ts";
-import { ownerId, signInitData, testDatabase, token } from "./fixture.ts";
+import { ownerId, signInitData, telegramUpdate, testDatabase, token, webhookSecret } from "./fixture.ts";
 
 const timezone = "Asia/Jerusalem";
 const now = Date.now();
@@ -16,7 +18,8 @@ test("coaching requires consent, caches the same report, and falls back when inf
   const db = await testDatabase(t);
   await startOwner(db, ownerId, ownerId);
   let calls = 0;
-  const ai = { run: async () => {
+  const ai = { run: async (_model: unknown, _input: unknown, options: { signal: AbortSignal }) => {
+    assert.ok(options.signal instanceof AbortSignal);
     calls++;
     if (calls === 2) throw Error("quota");
     return { choices: [{ finish_reason: "stop", message: { content: '{"coaching":"Schedule a ten-minute walk."}' } }] };
@@ -55,9 +58,9 @@ test("export is owner-only and confirmed deletion stops queued work and removes 
   await claimReminders(db, owner, due);
   await db.prepare("INSERT INTO weekly_coaching VALUES (?, '2026-11-30', 'sample', 'Test coaching')").bind(ownerId).run();
   const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token } as Env;
-  const request = (path: string, method = "GET", body?: unknown, userId = ownerId) =>
+  const request = (path: string, method = "GET", body?: unknown, userId = ownerId, signedAt = now) =>
     worker.fetch(new Request("https://habit.test/api/" + path, {
-      method, headers: { "X-Telegram-Init-Data": signInitData(now, userId) },
+      method, headers: { "X-Telegram-Init-Data": signInitData(signedAt, userId) },
       body: body === undefined ? undefined : JSON.stringify(body),
     }), env);
 
@@ -86,7 +89,60 @@ test("export is owner-only and confirmed deletion stops queued work and removes 
   assert.ok(checkpoint && checkpoint >= now);
   await startOwner(db, ownerId, ownerId, checkpoint);
   assert.equal(await readOwner(db, ownerId), null);
-  await startOwner(db, ownerId, ownerId, checkpoint + 1000);
-  assert.ok(await readOwner(db, ownerId));
-  assert.equal((await request("dashboard")).status, 200);
+  const fresh = Math.ceil(checkpoint / 1000) * 1000 + 1000;
+  await startOwner(db, ownerId, ownerId, fresh);
+  await saveClockPreferences(db, ownerId, "UTC", 0, fresh);
+  await languageConsent(db, ownerId, true, true);
+  await db.prepare("UPDATE owners SET delivery_enabled = 0 WHERE id = ?").bind(ownerId).run();
+  assert.equal((await request("dashboard")).status, 401);
+  assert.equal((await request("export")).status, 401);
+  assert.equal((await request("data", "DELETE", { confirmation: "DELETE" })).status, 401);
+  assert.equal(await deleteOwnerData(db, ownerId, "DELETE", fresh, checkpoint - 1), false);
+  assert.equal((await request("dashboard", "GET", undefined, ownerId, fresh)).status, 200);
+
+  const bot = (text: string, id: number, voice = false) => {
+    const update = telegramUpdate(text, id, checkpoint - 1000);
+    const message = voice ? { ...update.message, voice: { file_id: "old-voice", duration: 3 } } : update.message;
+    return telegramWebhook(new Request("https://habit.test/telegram/webhook", {
+      method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": webhookSecret },
+      body: JSON.stringify({ ...update, message }),
+    }), { ...env, TELEGRAM_WEBHOOK_SECRET: webhookSecret, TELEGRAM_BOT_TOKEN: undefined }, fresh);
+  };
+  for (const [text, id, voice] of [
+    ["/start", 7, false], ["/timezone Asia/Jerusalem", 8, false], ["/log 12 Walk", 9, false],
+    ["Walked 12 minutes", 10, false], ["", 11, true], ["/clarify 5 12 minutes", 12, false],
+  ] as const) {
+    assert.deepEqual(await (await bot(text, id, voice)).json(), { ok: true });
+  }
+  await startOwner(db, ownerId, ownerId, checkpoint - 1000);
+  assert.equal((await readOwner(db, ownerId))?.delivery_enabled, 0);
+  assert.equal((await readOwner(db, ownerId))?.timezone, "UTC");
+  assert.equal(await saveClockPreferences(db, ownerId, "Asia/Jerusalem", undefined, fresh, {
+    id: 13, sentAt: checkpoint - 1000,
+  }), false);
+  assert.equal(await queueLanguage(db, ownerId, "14", "stale job", "UTC", checkpoint - 1000, fresh), false);
+  assert.equal(await db.prepare("SELECT count(*) AS total FROM language_jobs").first("total"), 0);
+  assert.equal(await db.prepare("SELECT count(*) AS total FROM submissions").first("total"), 0);
+});
+
+test("coaching that was already in flight cannot cache a report in a recreated tracker", async (t) => {
+  const db = await testDatabase(t);
+  await startOwner(db, ownerId, ownerId);
+  await coachingConsent(db, ownerId, true);
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<unknown>();
+  const ai = { run: () => { started.resolve(); return response.promise; } } as unknown as Ai;
+  const get = () => coachingFor(db, ai, ownerId, "2026-11-30", "Old report", [
+    { habit: "Old habit", unit: "minutes", total: 90, target: 20, period: "day" },
+  ], now);
+
+  const pending = get();
+  await started.promise;
+  assert.equal(await deleteOwnerData(db, ownerId, "DELETE", now + 1000, now), true);
+  await startOwner(db, ownerId, ownerId, now + 2000);
+  await coachingConsent(db, ownerId, true);
+  response.resolve({ choices: [{ finish_reason: "stop", message: { content: '{"coaching":"Old tip."}' } }] });
+  assert.equal(await pending, null);
+  assert.equal(await get(), null);
+  assert.equal(await db.prepare("SELECT count(*) AS total FROM weekly_coaching").first("total"), 0);
 });

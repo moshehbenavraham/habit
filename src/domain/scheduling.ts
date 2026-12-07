@@ -23,10 +23,12 @@ export interface Schedule extends ScheduleRule {
 }
 
 function timezoneOffset(timezone: string, instant: number): number {
-  let formatter = offsets.get(timezone);
+  const key = timezone.toLowerCase();
+  let formatter = offsets.get(key);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat("en", { timeZone: timezone, timeZoneName: "longOffset" });
-    offsets.set(timezone, formatter);
+    if (offsets.size >= 32) offsets.clear();
+    offsets.set(key, formatter);
   }
   const offset = formatter.formatToParts(instant).find(({ type }) => type === "timeZoneName")?.value;
   if (offset === "GMT") return 0;

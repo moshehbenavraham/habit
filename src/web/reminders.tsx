@@ -98,6 +98,6 @@ export function Reminders({ data, mutate }: { data: Dashboard; mutate: Mutate })
       </ActionForm>
     </section>)}
     <p className="muted settings-note">Reminders use your local time and send on scheduled habit days. A skipped clock time moves to the first valid minute.
-      A repeated time sends once at the first occurrence. Up to 12 schedules share a minute-by-minute queue. Habit reminders can arrive up to 15 minutes late.</p>
+      A repeated time sends once at the first occurrence. New trackers can create up to 12 schedules. Habit reminders can arrive up to 15 minutes late.</p>
   </section>;
 }
