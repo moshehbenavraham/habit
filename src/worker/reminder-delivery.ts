@@ -33,11 +33,16 @@ export async function claimReminders(db: D1Database, owner: Owner, now: number) 
   `).bind(owner.id, now, MAX_DUE_PER_TICK).all<Schedule>();
 
   await Promise.all(results.map(async (schedule) => {
-    const next = nextOccurrence(schedule, now);
-    const { id, kind, next_due_at: dueAt, next_due_on: dueOn, revision } = schedule;
+    const { id, kind, next_due_at: dueAt, revision } = schedule;
+    const window = kind === "habit" ? HABIT_WINDOW : RECAP_WINDOW;
+    const recovered = now > schedule.ready_at + window
+      ? nextOccurrence(schedule, Math.max(dueAt, now - window - 1)) : null;
+    const catchUp = recovered && recovered.at <= now ? recovered : null;
+    const dueOn = catchUp?.date ?? schedule.next_due_on;
+    const next = recovered && recovered.at > now ? recovered : nextOccurrence(schedule, now);
     const period = kind === "weekly" ? addDays(weekStart(dueOn, owner.week_starts_on), -7) : dueOn;
     const key = kind === "weekly" ? period : `${period}/${schedule.minute}`;
-    const deadline = schedule.ready_at + (kind === "habit" ? HABIT_WINDOW : RECAP_WINDOW);
+    const deadline = (catchUp?.at ?? schedule.ready_at) + window;
     await db.batch([
       db.prepare(`
         INSERT INTO reminder_deliveries (
@@ -45,19 +50,21 @@ export async function claimReminders(db: D1Database, owner: Owner, now: number) 
         )
         SELECT owner_id, id, ?, revision, ?, ?, ?, ? FROM schedules
         WHERE owner_id = ? AND id = ? AND revision = ? AND next_due_at = ? AND enabled = 1 AND canceled = 0
-          AND ready_at <= ? AND EXISTS (SELECT 1 FROM owners WHERE id = ? AND delivery_enabled = 1)
+          AND ready_at <= ? AND EXISTS (SELECT 1 FROM owners
+            WHERE id = ? AND delivery_enabled = 1 AND schedule_revision = ?)
         ON CONFLICT (owner_id, schedule_id, occurrence_key) DO UPDATE SET
           schedule_revision = excluded.schedule_revision, due_on = excluded.due_on,
           deadline = excluded.deadline, ready_at = excluded.ready_at, state = excluded.state
         WHERE reminder_deliveries.schedule_revision <> excluded.schedule_revision
           AND reminder_deliveries.attempt_at IS NULL
           AND reminder_deliveries.state IN ('claimed', 'suppressed', 'expired')
-      `).bind(key, dueOn, deadline, now, now > deadline ? "expired" : "claimed", owner.id, id, revision, dueAt, now, owner.id),
+      `).bind(key, dueOn, deadline, now, now > deadline ? "expired" : "claimed", owner.id, id, revision, dueAt, now, owner.id, owner.schedule_revision),
       db.prepare(`
         UPDATE schedules SET next_due_at = ?, next_due_on = ?, snoozed_until = NULL
         WHERE owner_id = ? AND id = ? AND revision = ? AND next_due_at = ? AND enabled = 1 AND canceled = 0
+          AND EXISTS (SELECT 1 FROM owners WHERE id = ? AND delivery_enabled = 1 AND schedule_revision = ?)
           AND EXISTS (SELECT 1 FROM reminder_deliveries WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ?)
-      `).bind(next.at, next.date, owner.id, id, revision, dueAt, owner.id, id, key),
+      `).bind(next.at, next.date, owner.id, id, revision, dueAt, owner.id, owner.schedule_revision, owner.id, id, key),
     ]);
   }));
 }
@@ -114,8 +121,9 @@ function finishAttempt(
   return db.prepare(`
     UPDATE reminder_deliveries SET state = ?, telegram_message_id = ?, ready_at = ?
     WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ? AND state = ? AND schedule_revision = ?
+      AND ready_at = ?
   `).bind(state, messageId, retryAt, ownerId, attempt.schedule_id, attempt.occurrence_key, attempt.state,
-    attempt.schedule_revision).run();
+    attempt.schedule_revision, attempt.ready_at).run();
 }
 
 async function sendAttempt(
@@ -147,7 +155,8 @@ async function sendAttempt(
   const sending = await db.prepare(`
     UPDATE reminder_deliveries AS delivery
     SET state = 'sending', ready_at = ?, attempt_at = ?
-    WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ? AND state = ? AND ready_at <= ?
+    WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ? AND state = ? AND schedule_revision = ?
+      AND ready_at = ? AND ready_at <= ?
       AND EXISTS (
         SELECT 1 FROM schedules s JOIN owners o ON o.id = s.owner_id
         WHERE s.owner_id = delivery.owner_id AND s.id = delivery.schedule_id
@@ -155,9 +164,10 @@ async function sendAttempt(
           AND (s.snoozed_until IS NULL OR s.snoozed_until <= ?)
           AND o.delivery_enabled = 1 AND o.chat_id = ?
       )
-  `).bind(now + MINUTE, now, owner.id, attempt.schedule_id, attempt.occurrence_key, attempt.state, now, now, owner.chat_id).run();
+  `).bind(now + MINUTE, now, owner.id, attempt.schedule_id, attempt.occurrence_key, attempt.state,
+    attempt.schedule_revision, attempt.ready_at, now, now, owner.chat_id).run();
   if (sending.meta.changes !== 1) return;
-  const claimed = { ...attempt, state: "sending" as const };
+  const claimed = { ...attempt, state: "sending" as const, ready_at: now + MINUTE };
 
   const coaching = report && owner.ai_coaching
     ? await coachingFor(db, env.AI, owner.id, attempt.occurrence_key, report.text, report.goals)
@@ -175,6 +185,7 @@ async function sendAttempt(
     return;
   }
 
+  const sendStarted = Date.now();
   let receipt: DeliveryResult;
   try {
     const message = coaching && permitted.ai_coaching ? `${finalText}\n\nCoaching\n${coaching}` : finalText;
@@ -186,7 +197,7 @@ async function sendAttempt(
   if (receipt.status === "sent") {
     await finishAttempt(db, owner.id, claimed, "sent", receipt.messageId);
   } else if (receipt.status === "limited") {
-    const retryAt = now + receipt.retryAfter * 1000;
+    const retryAt = now + Math.max(0, Date.now() - sendStarted) + receipt.retryAfter * 1000;
     await finishAttempt(db, owner.id, claimed, retryAt <= attempt.deadline ? "retry" : "expired", null, retryAt);
   } else {
     await finishAttempt(db, owner.id, claimed, receipt.status);
