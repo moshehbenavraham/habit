@@ -73,7 +73,9 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
         added = await queueLanguage(env.DB, userId, jobId, text, owner.timezone, date * 1000, now);
       }
       if (added) {
-        ctx?.waitUntil(processLanguage(env, userId, jobId, now).catch(() => console.error("language_job_failed")));
+        const processing = processLanguage(env, userId, jobId, now).catch(() => console.error("language_job_failed"));
+        if (ctx) ctx.waitUntil(processing);
+        else await processing;
       }
       return json({ ok: true });
     }

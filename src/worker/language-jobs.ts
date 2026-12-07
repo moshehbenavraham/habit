@@ -1,3 +1,4 @@
+import { record } from "./http.ts";
 import { sendTelegram } from "./bot-api.ts";
 import { InputError, readOwner, trackerData, writeSubmission } from "./data.ts";
 import type { LogEvent } from "./data.ts";
@@ -52,7 +53,8 @@ export async function answerLanguage(
 ) {
   if (!answer || answer.length > INPUT_LIMIT) throw new InputError("Send a short reply with the amount and its unit.");
   const result = await db.prepare(`
-    UPDATE language_jobs SET answer = ?, answer_id = ?, attempts = 0, state = 'pending', available_at = ?
+    UPDATE language_jobs SET answer = ?, answer_id = ?, attempts = 0, state = 'pending', available_at = ?,
+      interpretation = NULL
     WHERE owner_id = ? AND update_id = ? AND state = 'clarify' AND answer_id IS NULL AND expires_at > ?
       AND EXISTS (SELECT 1 FROM owners WHERE id = ? AND ai_logging = 1)
       AND NOT EXISTS (SELECT 1 FROM language_jobs WHERE owner_id = ? AND answer_id = ?)
@@ -68,18 +70,45 @@ async function closeJob(db: D1Database, job: Job) {
   return result.meta.changes === 1;
 }
 
+async function deliverClarification(
+  db: D1Database, job: Job, now: number, notify: (message: string) => ReturnType<typeof sendTelegram>,
+) {
+  if (!job.interpretation) return;
+  const question = record(JSON.parse(job.interpretation))?.question;
+  if (typeof question !== "string") return;
+  const claimed = await db.prepare(`
+    UPDATE language_jobs SET interpretation = NULL, available_at = expires_at, attempts = attempts + 1
+    WHERE owner_id = ? AND update_id = ? AND state = 'clarify' AND available_at = ? AND interpretation IS NOT NULL
+      AND EXISTS (SELECT 1 FROM owners WHERE id = ? AND ai_logging = 1)
+  `).bind(job.owner_id, job.update_id, job.available_at, job.owner_id).run();
+  if (claimed.meta.changes !== 1) return;
+
+  const started = Date.now();
+  const delivery = await notify(`${question}\nReply with /clarify ${job.update_id} followed by your answer.\n${MANUAL}`);
+  if (job.attempts + 1 >= MAX_TRIES || (delivery.status !== "limited" && delivery.status !== "failed")) return;
+  const delay = delivery.status === "limited" ? delivery.retryAfter * 1000 : 60_000;
+  const retryAt = now + Math.max(0, Date.now() - started) + delay;
+  await db.prepare(`
+    UPDATE language_jobs SET interpretation = ?, available_at = ?
+    WHERE owner_id = ? AND update_id = ? AND state = 'clarify' AND available_at = expires_at AND expires_at > ?
+  `).bind(job.interpretation, retryAt, job.owner_id, job.update_id, retryAt).run();
+}
+
 export async function processLanguage(
   env: Env, ownerId: string, updateId: string, now: number, deliver = sendTelegram,
 ) {
   const { DB: db } = env;
+  const started = Date.now();
   let job = await db.prepare(`
-    SELECT * FROM language_jobs WHERE owner_id = ? AND update_id = ? AND state = 'accepted' AND expires_at > ?
-  `).bind(ownerId, updateId, now).first<Job>();
+    SELECT * FROM language_jobs WHERE owner_id = ? AND update_id = ? AND expires_at > ?
+      AND (state = 'accepted' OR (state = 'clarify' AND interpretation IS NOT NULL AND available_at <= ?))
+  `).bind(ownerId, updateId, now, now).first<Job>();
   const owner = await readOwner(db, ownerId);
   if (!owner?.ai_logging || !owner.chat_id || !env.TELEGRAM_BOT_TOKEN) return;
   const token = env.TELEGRAM_BOT_TOKEN;
   const chatId = owner.chat_id;
   const notify = (message: string) => deliver(token, chatId, message);
+  if (job?.state === "clarify") return deliverClarification(db, job, now, notify);
 
   if (!job) {
     job = await db.prepare(`
@@ -97,10 +126,17 @@ export async function processLanguage(
       if (expired && await closeJob(db, expired)) await notify(`AI logging was interrupted. ${MANUAL}`);
       return;
     }
-    if (!job.text) return;
+    if (!job.text) {
+      if (await closeJob(db, job)) await notify(`No text could be read from the entry. ${MANUAL}`);
+      return;
+    }
 
     const { habits } = await trackerData(db, ownerId);
-    if (!(await readOwner(db, ownerId))?.ai_logging) return;
+    const live = await db.prepare(`
+      SELECT 1 FROM language_jobs j JOIN owners o ON o.id = j.owner_id
+      WHERE j.owner_id = ? AND j.update_id = ? AND j.state = 'working' AND j.available_at = ? AND o.ai_logging = 1
+    `).bind(ownerId, updateId, job.available_at).first();
+    if (!live) return;
     const begin = Date.now();
     let result;
     try {
@@ -133,13 +169,12 @@ export async function processLanguage(
       return;
     }
     if (result.status === "clarify") {
-      const changed = await db.prepare(`
-        UPDATE language_jobs SET state = 'clarify'
-        WHERE owner_id = ? AND update_id = ? AND state = 'working' AND available_at = ?
-      `).bind(ownerId, updateId, job.available_at).run();
-      if (changed.meta.changes === 1) {
-        await notify(`${result.question}\nReply with /clarify ${updateId} followed by your answer.\n${MANUAL}`);
-      }
+      const pending = await db.prepare(`
+        UPDATE language_jobs SET state = 'clarify', interpretation = ?, available_at = ?, attempts = 0
+        WHERE owner_id = ? AND update_id = ? AND state = 'working' AND available_at = ? AND expires_at > ?
+        RETURNING *
+      `).bind(JSON.stringify({ question: result.question }), now, ownerId, updateId, job.available_at, now).first<Job>();
+      if (pending) await deliverClarification(db, pending, now + Math.max(0, Date.now() - started), notify);
       return;
     }
 
@@ -164,7 +199,7 @@ export async function processLanguage(
   }
 }
 
-export async function recoverLanguage(env: Env, now: number) {
+export async function recoverLanguage(env: Env, now: number, deliver = sendTelegram) {
   const ownerId = env.TELEGRAM_OWNER_ID;
   if (!ownerId) return;
   await env.DB.prepare(`
@@ -172,8 +207,12 @@ export async function recoverLanguage(env: Env, now: number) {
     WHERE owner_id = ? AND state <> 'finished' AND expires_at <= ?
   `).bind(ownerId, now).run();
   const { results } = await env.DB.prepare(`
-    SELECT update_id FROM language_jobs WHERE owner_id = ? AND state IN ('pending', 'working', 'accepted')
+    SELECT update_id FROM language_jobs WHERE owner_id = ? AND state <> 'finished'
+      AND (state <> 'clarify' OR interpretation IS NOT NULL)
       AND available_at <= ? ORDER BY available_at LIMIT 2
   `).bind(ownerId, now).all<{ update_id: string }>();
-  await Promise.all(results.map(({ update_id }) => processLanguage(env, ownerId, update_id, now)));
+  const outcomes = await Promise.allSettled(results.map(({ update_id }) => processLanguage(env, ownerId, update_id, now, deliver)));
+  for (const outcome of outcomes) {
+    if (outcome.status === "rejected") console.error("language_job_failed");
+  }
 }
