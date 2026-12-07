@@ -3,6 +3,7 @@ import { activeOn } from "../domain/habits.ts";
 import type { Goal, Habit, HabitLog, Owner, TrackerData } from "../domain/habits.ts";
 
 const MAX_QUANTITY = 1_000_000;
+const TIMEZONE_ERROR = "Enter an IANA timezone such as Asia/Jerusalem.";
 
 export class InputError extends Error {}
 
@@ -64,11 +65,30 @@ export async function savePreferences(
   timezone: unknown,
   startsOn: unknown,
 ) {
-  if (!isTimezone(timezone)) throw new InputError("Enter an IANA timezone such as Asia/Jerusalem.");
+  if (!isTimezone(timezone)) throw new InputError(TIMEZONE_ERROR);
   if (startsOn !== 0 && startsOn !== 1) throw new InputError("Choose Sunday or Monday.");
   await db.prepare(`
     UPDATE owners SET timezone = ?, week_starts_on = ? WHERE id = ?
   `).bind(timezone, startsOn, ownerId).run();
+}
+
+export async function saveTelegramTimezone(
+  db: D1Database, ownerId: string, timezone: unknown, updateId: number, now: number,
+) {
+  if (!isTimezone(timezone)) throw new InputError(TIMEZONE_ERROR);
+  const id = crypto.randomUUID();
+  const [receipt] = await db.batch([
+    db.prepare(`
+      INSERT INTO submissions (id, owner_id, source, source_key, state, interpretation, created_at)
+      SELECT ?, id, 'telegram', ?, 'complete', '[]', ? FROM owners WHERE id = ?
+      ON CONFLICT (owner_id, source, source_key) DO NOTHING
+    `).bind(id, `timezone:${updateId}`, now, ownerId),
+    db.prepare(`
+      UPDATE owners SET timezone = ?
+      WHERE id = ? AND EXISTS (SELECT 1 FROM submissions WHERE id = ? AND owner_id = owners.id)
+    `).bind(timezone, ownerId, id),
+  ]);
+  return receipt.meta.changes === 1;
 }
 
 export async function trackerData(db: D1Database, ownerId: string): Promise<TrackerData> {
