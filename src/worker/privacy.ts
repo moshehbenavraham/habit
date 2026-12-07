@@ -35,5 +35,5 @@ export async function deleteOwnerData(
       ON CONFLICT (id) DO UPDATE SET deleted_at = max(deletion_checkpoint.deleted_at, excluded.deleted_at)
     `).bind(now),
   ]);
-  return result.meta.changes === 1;
+  return result.meta.changes > 0;
 }
