@@ -1,0 +1,4 @@
+interface:
+  display_name: "Habit Ablation"
+  short_description: "Simplify Habit work while preserving acceptance criteria"
+  default_prompt: "Use $ablation to simplify and implement this Habit change, then verify every acceptance criterion."
