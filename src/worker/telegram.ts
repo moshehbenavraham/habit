@@ -47,9 +47,10 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
 
   try {
     if (action === "start") {
-      await startOwner(env.DB, userId, chatId);
+      await startOwner(env.DB, userId, chatId, date * 1000);
       const owner = await readOwner(env.DB, userId);
-      return reply(chatId, owner?.timezone
+      if (!owner) return json({ ok: true });
+      return reply(chatId, owner.timezone
         ? "Open the dashboard from the bot menu. Use /habits, /log or /today."
         : "Set your timezone with /timezone Asia/Jerusalem, or open the dashboard from the bot menu.");
     }

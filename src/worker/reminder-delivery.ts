@@ -1,6 +1,7 @@
 import { addDays, weekday, weekStart } from "../domain/calendar.ts";
 import type { Owner } from "../domain/habits.ts";
-import { weekReport } from "../domain/habits.ts";
+import { goalOn, weekReport } from "../domain/habits.ts";
+import { coachingFor } from "./coaching.ts";
 import { nextOccurrence } from "../domain/scheduling.ts";
 import type { Schedule } from "../domain/scheduling.ts";
 import { sendTelegram } from "./bot-api.ts";
@@ -83,7 +84,7 @@ async function habitMessage(db: D1Database, owner: Owner, attempt: Attempt, habi
   return `Reminder · ${goal.name}\n${(goal.target - goal.total) / 1000} ${goal.unit} remaining. Open the Tracker or use /log.`;
 }
 
-export async function recapMessage(db: D1Database, owner: Owner, start: string) {
+async function recapReport(db: D1Database, owner: Owner, start: string) {
   const end = addDays(start, 6);
   const data = await trackerData(db, owner.id, start, end);
   const days = weekReport(data, start, addDays(end, 1), owner.week_starts_on);
@@ -94,8 +95,17 @@ export async function recapMessage(db: D1Database, owner: Owner, start: string) 
   for (const log of data.logs) totals.set(log.habit_id, (totals.get(log.habit_id) ?? 0) + log.quantity_milli);
   const lines = data.habits.filter((habit) => totals.has(habit.id)).map((habit) =>
     `${habit.name} · ${totals.get(habit.id)! / 1000} ${habit.unit}`);
-  return [`Week of ${start}`, `${complete} complete days · ${partial} partial · ${missed} missed`, ...lines]
+  const text = [`Week of ${start}`, `${complete} complete days · ${partial} partial · ${missed} missed`, ...lines]
     .join("\n").slice(0, 3500);
+  const goals = data.habits.flatMap((habit) => {
+    if (habit.active_from > end || (habit.archived_on && habit.archived_on <= start)) return [];
+    const goal = goalOn(data.goals, habit.id, end);
+    return goal ? [{
+      habit: habit.name, unit: habit.unit, total: (totals.get(habit.id) ?? 0) / 1000,
+      target: goal.target_milli / 1000, period: goal.period,
+    }] : [];
+  });
+  return { text, goals };
 }
 
 function finishAttempt(
@@ -127,9 +137,8 @@ async function sendAttempt(
     await finishAttempt(db, owner.id, attempt, "suppressed");
     return;
   }
-  const text = schedule.kind === "weekly"
-    ? await recapMessage(db, owner, attempt.occurrence_key)
-    : await habitMessage(db, owner, attempt, schedule.habit_id!);
+  const report = schedule.kind === "weekly" ? await recapReport(db, owner, attempt.occurrence_key) : null;
+  const text = report?.text ?? await habitMessage(db, owner, attempt, schedule.habit_id!);
   if (!text) {
     await finishAttempt(db, owner.id, attempt, "suppressed");
     return;
@@ -150,14 +159,17 @@ async function sendAttempt(
   if (sending.meta.changes !== 1) return;
   const claimed = { ...attempt, state: "sending" as const };
 
+  const coaching = report && owner.ai_coaching
+    ? await coachingFor(db, env.AI, owner.id, attempt.occurrence_key, report.text, report.goals)
+    : null;
   const finalText = schedule.kind === "habit"
     ? await habitMessage(db, owner, attempt, schedule.habit_id!)
     : text;
   const permitted = await db.prepare(`
-    SELECT 1 FROM schedules s JOIN owners o ON o.id = s.owner_id
+    SELECT o.ai_coaching FROM schedules s JOIN owners o ON o.id = s.owner_id
     WHERE s.owner_id = ? AND s.id = ? AND s.revision = ? AND s.enabled = 1 AND s.canceled = 0
       AND (s.snoozed_until IS NULL OR s.snoozed_until <= ?) AND o.delivery_enabled = 1 AND o.chat_id = ?
-  `).bind(owner.id, attempt.schedule_id, attempt.schedule_revision, now, owner.chat_id).first();
+  `).bind(owner.id, attempt.schedule_id, attempt.schedule_revision, now, owner.chat_id).first<{ ai_coaching: number }>();
   if (!finalText || !permitted) {
     await finishAttempt(db, owner.id, claimed, "suppressed");
     return;
@@ -165,7 +177,8 @@ async function sendAttempt(
 
   let receipt: DeliveryResult;
   try {
-    receipt = await deliver(env.TELEGRAM_BOT_TOKEN, owner.chat_id, finalText);
+    const message = coaching && permitted.ai_coaching ? `${finalText}\n\nCoaching\n${coaching}` : finalText;
+    receipt = await deliver(env.TELEGRAM_BOT_TOKEN, owner.chat_id, message);
   } catch {
     receipt = { status: "uncertain" };
   }

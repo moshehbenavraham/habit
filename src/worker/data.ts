@@ -49,12 +49,13 @@ export function readOwner(db: D1Database, ownerId: string) {
   return db.prepare("SELECT * FROM owners WHERE id = ?").bind(ownerId).first<Owner>();
 }
 
-export async function startOwner(db: D1Database, ownerId: string, chatId: string) {
+export async function startOwner(db: D1Database, ownerId: string, chatId: string, sentAt = Date.now()) {
   await db.prepare(`
-    INSERT INTO owners (id, chat_id) VALUES (?, ?)
+    INSERT INTO owners (id, chat_id) SELECT ?, ?
+    WHERE NOT EXISTS (SELECT 1 FROM deletion_checkpoint WHERE id = 1 AND deleted_at >= ?)
     ON CONFLICT (id) DO UPDATE SET chat_id = excluded.chat_id, delivery_enabled = 1
     WHERE chat_id IS NOT excluded.chat_id OR delivery_enabled = 0
-  `).bind(ownerId, chatId).run();
+  `).bind(ownerId, chatId, sentAt).run();
 }
 
 export async function trackerData(

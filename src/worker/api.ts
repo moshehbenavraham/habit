@@ -8,6 +8,8 @@ import { json, jsonObject } from "./http.ts";
 import type { Env } from "./index.ts";
 import { languageConsent } from "./language-jobs.ts";
 import { controlSchedule, readSchedules, saveClockPreferences, saveSchedule } from "./schedules.ts";
+import { coachingConsent } from "./coaching.ts";
+import { deleteOwnerData, exportOwnerData } from "./privacy.ts";
 
 export async function dashboardApi(request: Request, env: Env, path: string, now: number) {
   const raw = request.headers.get("X-Telegram-Init-Data") ?? "";
@@ -26,7 +28,7 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
     return json({
       preferences: {
         timezone: owner.timezone, weekStartsOn: owner.week_starts_on,
-        aiLogging: owner.ai_logging === 1, aiVoice: owner.ai_voice === 1,
+        aiLogging: owner.ai_logging === 1, aiVoice: owner.ai_voice === 1, aiCoaching: owner.ai_coaching === 1,
       },
       today,
       deliveryEnabled: owner.delivery_enabled === 1,
@@ -45,6 +47,20 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
   if (method === "PUT" && path === "/api/ai-preferences") {
     const body = await jsonObject(request);
     await languageConsent(env.DB, id, body.aiLogging, body.aiVoice);
+    return json({ saved: true });
+  }
+
+  if (method === "GET" && path === "/api/export") return json(await exportOwnerData(env.DB, owner, now));
+
+  if (method === "DELETE" && path === "/api/data") {
+    const body = await jsonObject(request);
+    await deleteOwnerData(env.DB, id, body.confirmation, now);
+    return json({ deleted: true });
+  }
+
+  if (method === "PUT" && path === "/api/coaching") {
+    const body = await jsonObject(request);
+    await coachingConsent(env.DB, id, body.enabled);
     return json({ saved: true });
   }
 

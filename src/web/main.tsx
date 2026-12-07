@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { addDays, weekStart } from "../domain/calendar.ts";
 import { currentStreak, goalOn, progressOn, weekReport } from "../domain/habits.ts";
@@ -8,6 +8,7 @@ import type { Dashboard } from "./client.ts";
 import { ActionForm, message } from "./forms.tsx";
 import type { Mutate } from "./forms.tsx";
 import { Reminders } from "./reminders.tsx";
+import { DataControls } from "./data-controls.tsx";
 import "./styles.css";
 
 const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -265,7 +266,18 @@ function Settings({ data, mutate }: { data: Dashboard; mutate: Mutate }) {
       </label>
       <button type="submit" className="primary">Save AI preference</button>
     </ActionForm>
+    <ActionForm className="card editor" action={async (form) => {
+      await mutate("coaching", "PUT", { enabled: form.get("aiCoaching") === "on" });
+    }}>
+      <h2>Weekly coaching</h2>
+      <p className="muted">Allow Cloudflare Workers AI to use weekly totals and goals to add a short tip to scheduled recaps.</p>
+      <label className="checkbox-row">
+        <input type="checkbox" name="aiCoaching" defaultChecked={data.preferences.aiCoaching} /> Include an AI tip
+      </label>
+      <button type="submit" className="primary">Save coaching preference</button>
+    </ActionForm>
     <Reminders data={data} mutate={mutate} />
+    <DataControls data={data} mutate={mutate} />
   </>;
 }
 
@@ -276,14 +288,17 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const requestSequence = useRef(0);
   const refresh = useCallback(async () => {
+    const sequence = ++requestSequence.current;
     setError("");
     try {
-      setData(await api<Dashboard>("dashboard"));
+      const snapshot = await api<Dashboard>("dashboard");
+      if (requestSequence.current === sequence) setData(snapshot);
     } catch (error) {
-      setError(message(error));
+      if (requestSequence.current === sequence) setError(message(error));
     } finally {
-      setLoading(false);
+      if (requestSequence.current === sequence) setLoading(false);
     }
   }, []);
   useEffect(() => {
@@ -295,6 +310,14 @@ function App() {
   const mutate: Mutate = async (path, method, body) => {
     setNotice("");
     await api(path, method, body);
+    if (path === "data" && method === "DELETE") {
+      requestSequence.current++;
+      setData(null);
+      setLoading(false);
+      setError("");
+      setNotice("Tracker data deleted. Send /start to set up the tracker again.");
+      return;
+    }
     setNotice("Saved.");
     await refresh();
   };
