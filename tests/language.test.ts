@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { DeliveryResult } from "../src/worker/bot-api.ts";
+import { saveHabit, savePreferences, startOwner, trackerData } from "../src/worker/data.ts";
+import {
+  answerLanguage, languageConsent, processLanguage, queueLanguage, recoverLanguage,
+} from "../src/worker/language-jobs.ts";
+import type { Env } from "../src/worker/index.ts";
+import { ownerId, testDatabase, token } from "./fixture.ts";
+
+const now = Date.parse("2026-12-07T15:00:00Z");
+const timezone = "Asia/Jerusalem";
+
+test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate processing", async (t) => {
+  const db = await testDatabase(t);
+  await startOwner(db, ownerId, ownerId);
+  await savePreferences(db, ownerId, timezone, 1);
+  const spec = { name: "Walk", unit: "minutes", period: "day", target: 20, weekdays: 127 };
+  const walk = await saveHabit(db, ownerId, "2026-12-01", spec);
+  const stretch = await saveHabit(db, ownerId, "2026-12-01", { ...spec, name: "Stretch", unit: "check-ins", target: 1 });
+  const messages: string[] = [];
+  let providerCalls = 0;
+  let model = () => ({ status: "none", events: [] as unknown[] });
+  const env = {
+    DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token,
+    AI: { run: async (_model: string, input: { messages: { content: string }[] }) => {
+      providerCalls++;
+      const dateContext = JSON.parse(input.messages[1].content);
+      assert.equal(dateContext.originalDate, "2026-12-07");
+      assert.equal(dateContext.yesterday, "2026-12-06");
+      return { choices: [{ finish_reason: "stop", message: { content: "```json\n" + JSON.stringify(model()) + "\n```" } }] };
+    } },
+  } as unknown as Env;
+  const deliver = async (_token: string, _chat: string, text: string): Promise<DeliveryResult> => {
+    messages.push(text);
+    return { status: "sent", messageId: messages.length };
+  };
+  const queue = (id: string, text: string) => queueLanguage(db, ownerId, id, text, timezone, now, now);
+  const process = (id: string, time = now) => processLanguage(env, ownerId, id, time, deliver);
+  const row = (id: string) => db.prepare(
+    "SELECT state, text, answer, interpretation, available_at FROM language_jobs WHERE owner_id = ? AND update_id = ?",
+  ).bind(ownerId, id).first<{ state: string; text: string | null; answer: string | null; interpretation: string | null; available_at: number }>();
+  const event = (habitId: string, quantity: number, unit: string, date: string, evidence: string) =>
+    ({ habitId, quantity, unit, date, evidence });
+
+  assert.equal(await queue("1", "walked 20 minutes"), false);
+  await process("1");
+  assert.equal(providerCalls, 0);
+  await languageConsent(db, ownerId, true);
+
+  model = () => ({ status: "events", events: [
+    event(walk, 20, "minutes", "2026-12-06", "walked 20 minutes"),
+    event(stretch, 1, "check-ins", "2026-12-06", "stretched yesterday"),
+  ] });
+  assert.equal(await queue("2", "I walked 20 minutes and stretched yesterday"), true);
+  assert.equal(await queue("2", "redelivered"), false);
+  await Promise.all([process("2"), process("2")]);
+  assert.equal(providerCalls, 1);
+  assert.equal(messages.length, 1);
+  assert.equal((await row("2"))?.text, null);
+  const saved = await trackerData(db, ownerId);
+  assert.equal(saved.logs.length, 2);
+  assert.ok(saved.logs.every(({ credited_on }) => credited_on === "2026-12-06"));
+
+  model = () => ({ status: "events", events: [event(walk, 2, "minutes", "2026-12-07", "Walked 2")] });
+  await queue("3", "Walked 2");
+  await process("3");
+  assert.equal((await row("3"))?.state, "clarify");
+  assert.match(messages.at(-1)!, /amount for Walk.*\/clarify 3/s);
+  assert.equal(await answerLanguage(db, ownerId, "3", "4", "2 minutes", now), true);
+  assert.equal(await answerLanguage(db, ownerId, "3", "4", "2 minutes", now), false);
+  model = () => ({ status: "events", events: [event(walk, 2, "minutes", "2026-12-07", "2 minutes")] });
+  await process("3");
+  assert.equal((await row("3"))?.answer, null);
+  assert.equal((await trackerData(db, ownerId)).logs.length, 3);
+
+  model = () => ({ status: "events", events: [event(stretch, 1, "check-ins", "2026-12-07", "stretch")] });
+  await queue("5", "I didn’t stretch");
+  await process("5");
+  assert.equal((await row("5"))?.state, "clarify");
+  assert.equal((await trackerData(db, ownerId)).logs.length, 3);
+
+  model = () => { throw Error("quota"); };
+  await queue("6", "Walked 4 minutes");
+  await process("6");
+  assert.equal((await row("6"))?.state, "pending");
+  assert.equal((await row("6"))?.available_at, now + 60_000);
+  await process("6", now + 60_000);
+  assert.equal((await row("6"))?.text, null);
+  assert.match(messages.at(-1)!, /temporarily unavailable.*manually/);
+
+  await queue("7", "Walked 5 minutes");
+  await db.prepare(`
+    UPDATE language_jobs SET state = 'accepted', text = NULL, interpretation = ?
+    WHERE owner_id = ? AND update_id = '7'
+  `).bind(JSON.stringify([{ habitId: walk, quantityMilli: 5000, timezone, date: "2026-12-07", occurredAt: now }]), ownerId).run();
+  const beforeRecovery = providerCalls;
+  await Promise.all([process("7"), process("7")]);
+  assert.equal(providerCalls, beforeRecovery);
+  assert.equal((await trackerData(db, ownerId)).logs.length, 4);
+  assert.equal((await row("7"))?.interpretation, null);
+
+  await queue("9", "expired raw text");
+  await recoverLanguage(env, now + 31 * 60_000);
+  assert.equal((await row("9"))?.text, null);
+
+  await queue("8", "private temporary chat");
+  await languageConsent(db, ownerId, false);
+  assert.equal((await row("8"))?.text, null);
+  await process("8");
+  assert.equal(providerCalls, beforeRecovery);
+});

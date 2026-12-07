@@ -157,7 +157,7 @@ export function logInserts(
 
 export async function writeSubmission(
   db: D1Database, ownerId: string, source: "telegram" | "dashboard", sourceKey: string,
-  events: LogEvent[], now: number,
+  events: LogEvent[], now: number, requiresConsent = false,
 ): Promise<boolean> {
   const id = crypto.randomUUID();
   if (events.length < 1 || events.length > 8) throw new InputError("Log one to eight events at a time.");
@@ -166,14 +166,18 @@ export async function writeSubmission(
     db.prepare(`
       INSERT INTO submissions (id, owner_id, source, source_key, state, interpretation, created_at)
       SELECT ?, ?, ?, ?, 'accepted', ?, ?
-      WHERE NOT EXISTS (
+      WHERE (? = 0 OR EXISTS (
+        SELECT 1 FROM language_jobs j JOIN owners o ON o.id = j.owner_id
+        WHERE j.owner_id = ? AND j.update_id = ? AND j.state = 'accepted' AND o.ai_logging = 1
+      )) AND NOT EXISTS (
         SELECT 1 FROM json_each(?) AS event
         LEFT JOIN habits h ON h.id = json_extract(event.value, '$.habitId') AND h.owner_id = ?
         WHERE h.id IS NULL OR h.active_from > json_extract(event.value, '$.date')
           OR h.archived_on <= json_extract(event.value, '$.date')
       )
       ON CONFLICT (owner_id, source, source_key) DO NOTHING
-    `).bind(id, ownerId, source, sourceKey, interpretation, now, interpretation, ownerId),
+    `).bind(id, ownerId, source, sourceKey, interpretation, now, Number(requiresConsent), ownerId,
+      sourceKey, interpretation, ownerId),
     ...logInserts(db, ownerId, id, events),
     db.prepare("UPDATE submissions SET state = 'complete' WHERE owner_id = ? AND id = ?").bind(ownerId, id),
   ]);

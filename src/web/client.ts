@@ -5,6 +5,7 @@ export interface Dashboard extends TrackerData {
   preferences: {
     timezone: string | null;
     weekStartsOn: 0 | 1;
+    aiLogging: boolean;
   };
 }
 

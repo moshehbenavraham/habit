@@ -6,6 +6,7 @@ import {
 } from "./data.ts";
 import { json, jsonObject } from "./http.ts";
 import type { Env } from "./index.ts";
+import { languageConsent } from "./language-jobs.ts";
 
 export async function dashboardApi(request: Request, env: Env, path: string, now: number) {
   const raw = request.headers.get("X-Telegram-Init-Data") ?? "";
@@ -22,7 +23,7 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
   if (method === "GET" && path === "/api/dashboard") {
     return json({
       preferences: {
-        timezone: owner.timezone, weekStartsOn: owner.week_starts_on,
+        timezone: owner.timezone, weekStartsOn: owner.week_starts_on, aiLogging: owner.ai_logging === 1,
       },
       today,
       ...await trackerData(env.DB, id),
@@ -32,6 +33,12 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
   if (method === "PUT" && path === "/api/preferences") {
     const body = await jsonObject(request);
     await savePreferences(env.DB, id, body.timezone, body.weekStartsOn);
+    return json({ saved: true });
+  }
+
+  if (method === "PUT" && path === "/api/ai-preferences") {
+    const body = await jsonObject(request);
+    await languageConsent(env.DB, id, body.aiLogging);
     return json({ saved: true });
   }
 
