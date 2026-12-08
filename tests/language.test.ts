@@ -293,3 +293,27 @@ test("AI evidence identifies every credited habit, including habits sharing an a
       [["walk", 20_000], ["read", 20_000]]);
   }
 });
+
+
+test("AI check-in evidence accepts common irregular past-tense habit names", async () => {
+  const examples = [
+    ["Drink water", "I drank water, 2 liters", "liters", 2],
+    ["Eat breakfast", "I ate breakfast", "check-ins", 1],
+    ["Sleep", "I slept for eight hours", "hours", 8],
+    ["Take vitamins", "I took vitamins", "check-ins", 1],
+    ["Write journal", "I wrote journal entries, 2 pages", "pages", 2],
+    ["Wake up", "I woke up", "check-ins", 1],
+  ] as const;
+  const results = await Promise.all(examples.map(async ([name, text, unit, quantity]) => {
+    const habit = { id: name, name, unit, active_from: "2026-12-01", archived_on: null };
+    return interpretLog({
+      run: async () => ({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+        status: "events", events: [{ habitId: habit.id, unit, quantity, date: "2026-12-07", evidence: text }],
+      }) } }] }),
+    } as unknown as Ai, { text, answer: null, original_at: now, timezone }, [habit], now);
+  }));
+  assert.deepEqual(results.map((result) => result.status), examples.map(() => "events"));
+  assert.deepEqual(results.flatMap((result) => result.status === "events"
+    ? result.events.map(({ habitId, quantityMilli }) => [habitId, quantityMilli]) : []),
+  examples.map(([name, , , quantity]) => [name, quantity * 1000]));
+});
