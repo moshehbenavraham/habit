@@ -17,7 +17,7 @@ Rebuild frontend assets with `npm run build` after editing the Mini App. Wrangle
 
 ## Check a change
 
-The GitHub **Verify** workflow runs on pull requests, including stacked pull requests, and on pushes to `main`. Run its checks locally with the same Node version as the workflow.
+The GitHub **Verify** workflow runs on pull requests, including stacked pull requests and base changes, and on pushes to `main`. New PR runs can supersede earlier runs for that PR. Each push to `main` gets its own run. Run its checks locally with the same Node version as the workflow.
 
 ```sh
 npm run check
