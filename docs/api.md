@@ -29,7 +29,7 @@ Generate a fresh UUID for each intended entry. For a quick check-in, omit `date`
 }
 ```
 
-After a timeout, repeat the same payload with the same `operationId`. A new entry returns `201`, and a matching saved operation returns `200`, even if the date has rolled over since an undated quick check-in. A conflict returns `409`. The `day_changed` code means the displayed day has changed and the client should refresh Today before starting a new check-in with a fresh operation ID. The rejected operation never creates an entry. If the response reports a conflict or authentication must be refreshed, review History before submitting a new operation.
+After a timeout, repeat the same payload with the same `operationId`. A new entry returns `201`, and a matching saved operation returns `200`, even if the date has rolled over since an undated quick check-in. Both successes return `saved: true` and a confirmation `message`. A new entry’s message can include milestones from that save. A conflict returns `409`. The `day_changed` code means the displayed day has changed and the client should refresh Today before starting a new check-in with a fresh operation ID. The rejected operation never creates an entry. If the response reports a conflict or authentication must be refreshed, review History before submitting a new operation.
 
 ### Errors
 

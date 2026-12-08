@@ -1,4 +1,5 @@
 import { isLocalDate, localDate } from "../domain/calendar.ts";
+import type { CheckInSaved } from "../domain/habits.ts";
 import { verifyInitData } from "./auth.ts";
 import { checkInMessage } from "./check-in-feedback.ts";
 import {
@@ -30,7 +31,7 @@ async function savedOperation(db: D1Database, ownerId: string, operationId: stri
     (date !== undefined && existing.date !== date)) {
     return json({ error: "The earlier save completed with different details. Review it in History before adding another entry." }, 409);
   }
-  return json({ saved: true, message: checkInMessage("Check-in saved.") });
+  return json({ saved: true, message: checkInMessage("Check-in saved.") } satisfies CheckInSaved);
 }
 
 export async function dashboardApi(request: Request, env: Env, path: string, now: number) {
@@ -149,7 +150,9 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
       habitId, quantity, date: creditedOn, timezone: owner.timezone, occurredAt: creditedOn === today ? now : null,
     }, today);
     const milestones = await writeSubmission(env.DB, id, "dashboard", operationId, [event], now, false, issuedAt);
-    if (milestones) return json({ saved: true, message: checkInMessage("Check-in saved.", milestones) }, 201);
+    if (milestones) {
+      return json({ saved: true, message: checkInMessage("Check-in saved.", milestones) } satisfies CheckInSaved, 201);
+    }
     if (!await isAfterDeletion(env.DB, issuedAt)) return reopen();
     return (await savedOperation(env.DB, id, operationId, habitId, quantity, receiptDate, issuedAt)) ??
       json({ error: "Temporarily unavailable. Retry shortly." }, 503);

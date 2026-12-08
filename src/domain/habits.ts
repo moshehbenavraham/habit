@@ -43,6 +43,11 @@ export interface TrackerData {
   logs: HabitLog[];
 }
 
+export interface CheckInSaved {
+  saved: true;
+  message: string;
+}
+
 export type HabitProgress = {
   habit: Habit;
   goal: Goal;

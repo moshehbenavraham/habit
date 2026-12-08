@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { addDays, weekStart } from "../domain/calendar.ts";
 import { currentStreak, goalOn, progressOn, weekReport } from "../domain/habits.ts";
 import type { CSSProperties } from "react";
-import type { Goal, Habit, HabitLog } from "../domain/habits.ts";
+import type { CheckInSaved, Goal, Habit, HabitLog } from "../domain/habits.ts";
 import { api, ApiError, telegram } from "./client.ts";
 import type { Dashboard } from "./client.ts";
 import { ActionForm, message } from "./forms.tsx";
@@ -343,14 +343,16 @@ function App() {
     return () => document.removeEventListener("visibilitychange", refreshOnReturn);
   }, [refresh]);
 
+  const appendNotice = (next: string) => setNotice((current) =>
+    current && current !== next ? `${current}\n${next}` : next);
   const mutate: Mutate = async (path, method, body) => {
     setNotice("");
     let result;
     try {
-      result = await api<{ message?: string }>(path, method, body);
+      result = await api<Partial<CheckInSaved>>(path, method, body);
     } catch (error) {
       if (error instanceof ApiError && error.code === "day_changed" && !deleted.current) {
-        setNotice(error.message);
+        appendNotice(error.message);
         await refresh();
       }
       throw error;
@@ -365,7 +367,7 @@ function App() {
       return;
     }
     if (deleted.current) return;
-    setNotice(result.message ?? "Saved.");
+    appendNotice(result.message ?? "Saved.");
     await refresh();
   };
   const showPage = (next: Page) => {
