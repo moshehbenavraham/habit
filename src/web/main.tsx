@@ -319,6 +319,7 @@ function App() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const requestSequence = useRef(0);
+  const deleted = useRef(false);
   const refresh = useCallback(async () => {
     const sequence = ++requestSequence.current;
     setError("");
@@ -341,6 +342,7 @@ function App() {
     setNotice("");
     await api(path, method, body);
     if (path === "data" && method === "DELETE") {
+      deleted.current = true;
       requestSequence.current++;
       setData(null);
       setLoading(false);
@@ -348,6 +350,7 @@ function App() {
       setNotice("Tracker data deleted. Send /start, then reopen the Mini App to set it up again.");
       return;
     }
+    if (deleted.current) return;
     setNotice("Saved.");
     await refresh();
   };
