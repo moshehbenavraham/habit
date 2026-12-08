@@ -151,6 +151,25 @@ function supportsAmount(unit: string, quantity: unknown, evidence: string, answe
   return (answerAmounts.length ? answerAmounts : statedAmounts(support)).includes(quantity);
 }
 
+function hasSeparateClauses(text: string, clauses: string[]) {
+  const all = (1 << clauses.length) - 1;
+  // Keep the earliest end of a non-overlapping match for each subset of clauses.
+  const earliestEnd = new Array<number>(all + 1).fill(Infinity);
+  earliestEnd[0] = 0;
+  for (let matched = 0; matched < all; matched++) {
+    if (earliestEnd[matched] === Infinity) continue;
+    for (const [index, clause] of clauses.entries()) {
+      const bit = 1 << index;
+      if (matched & bit) continue;
+      const start = text.indexOf(clause, earliestEnd[matched]);
+      if (start === -1) continue;
+      const next = matched | bit;
+      earliestEnd[next] = Math.min(earliestEnd[next], start + clause.length);
+    }
+  }
+  return earliestEnd[all] !== Infinity;
+}
+
 export function modelContent(response: unknown): string {
   const result = record(response);
   const choice = Array.isArray(result?.choices) ? record(result.choices[0]) : null;
@@ -199,7 +218,7 @@ export async function interpretLog(
     return { status: "clarify", question: "Please confirm which habits you completed and their amounts." };
   }
   const events = [];
-  const evidenceUses = new Map<string, number>();
+  const evidenceGroups = new Map<string, { habit: Habit; clauses: string[] }>();
   const needingAnswer: { unit: string; quantity: unknown; evidence: string; question: string }[] = [];
   for (const item of result.events) {
     const candidate = record(item);
@@ -225,17 +244,10 @@ export async function interpretLog(
         habitId: habit.id, quantity: candidate.quantity, date: candidate.date, timezone: input.timezone,
         occurredAt: candidate.date === originalDate ? input.original_at : null,
       }, today);
-      const clause = candidate.evidence;
-      const key = JSON.stringify([event.habitId, event.date, event.quantityMilli, clause]);
-      const used = evidenceUses.get(key) ?? 0;
-      if (used > 0) {
-        // Repeating a clause in a clarification can confirm the original check-in.
-        const occurrences = Math.max(input.text.split(clause).length, (input.answer ?? "").split(clause).length) - 1;
-        if (used >= occurrences) {
-          return { status: "clarify", question: `What is the total for ${habit.name} in ${habit.unit}?` };
-        }
-      }
-      evidenceUses.set(key, used + 1);
+      const key = JSON.stringify([event.habitId, event.date, event.quantityMilli]);
+      const group = evidenceGroups.get(key) ?? { habit, clauses: [] };
+      group.clauses.push(candidate.evidence);
+      evidenceGroups.set(key, group);
       events.push(event);
     } catch (error) {
       if (error instanceof InputError) return { status: "clarify", question: error.message };
@@ -246,6 +258,13 @@ export async function interpretLog(
   if (remaining && (needingAnswer.length !== 1 ||
     !supportsAmount(remaining.unit, remaining.quantity, remaining.evidence, input.answer))) {
     return { status: "clarify", question: remaining.question };
+  }
+  for (const { habit, clauses } of evidenceGroups.values()) {
+    // A restatement in the answer can confirm the same check-in, so match within each message.
+    if (clauses.length > 1 && !hasSeparateClauses(input.text, clauses) &&
+      (!input.answer || !hasSeparateClauses(input.answer, clauses))) {
+      return { status: "clarify", question: `What is the total for ${habit.name} in ${habit.unit}?` };
+    }
   }
   return { status: "events", events };
 }
