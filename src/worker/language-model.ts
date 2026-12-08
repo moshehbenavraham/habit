@@ -156,8 +156,17 @@ function supportsAmount(unit: string, quantity: unknown, evidence: string, answe
 }
 
 const IRREGULAR_FORMS = new Map([
-  ["do", ["did", "done"]], ["go", ["went", "gone"]], ["ride", ["rode", "ridden"]],
-  ["run", ["ran", "running"]], ["swim", ["swam", "swum", "swimming"]],
+  ["do", ["did", "done"]],
+  ["drink", ["drank", "drunk"]],
+  ["eat", ["ate", "eaten"]],
+  ["go", ["went", "gone"]],
+  ["ride", ["rode", "ridden"]],
+  ["run", ["ran", "running"]],
+  ["sleep", ["slept"]],
+  ["swim", ["swam", "swum", "swimming"]],
+  ["take", ["took", "taken"]],
+  ["wake", ["woke", "woken"]],
+  ["write", ["wrote", "written"]],
 ]);
 
 function words(value: string) {
