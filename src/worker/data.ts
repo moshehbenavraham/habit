@@ -51,16 +51,24 @@ export function quantityMilli(value: unknown): number {
 
 export const AFTER_DELETION = "NOT EXISTS (SELECT 1 FROM deletion_checkpoint WHERE id = 1 AND deleted_at >= ?)";
 
+function sessionQuery(db: D1Database, issuedAt: number) {
+  return db.prepare(`SELECT 1 WHERE ${AFTER_DELETION}`).bind(issuedAt);
+}
+
 export async function isAfterDeletion(db: D1Database, sentAt: number) {
-  return !!await db.prepare(`SELECT 1 WHERE ${AFTER_DELETION}`).bind(sentAt).first();
+  return !!await sessionQuery(db, sentAt).first();
 }
 
 export async function requireCurrentSession(db: D1Database, issuedAt: number | null) {
   if (issuedAt !== null && !await isAfterDeletion(db, issuedAt)) throw new DeletedSessionError(REOPEN_TRACKER);
 }
 
+function ownerQuery(db: D1Database, ownerId: string) {
+  return db.prepare("SELECT * FROM owners WHERE id = ?").bind(ownerId);
+}
+
 export function readOwner(db: D1Database, ownerId: string) {
-  return db.prepare("SELECT * FROM owners WHERE id = ?").bind(ownerId).first<Owner>();
+  return ownerQuery(db, ownerId).first<Owner>();
 }
 
 export async function startOwner(db: D1Database, ownerId: string, chatId: string, sentAt = Date.now()) {
@@ -82,18 +90,40 @@ function habitQuery(db: D1Database, ownerId: string) {
     .bind(ownerId);
 }
 
-export async function trackerData(
+function trackerQueries(
   db: D1Database, ownerId: string, from = "0000-01-01", through = "9999-12-31",
-): Promise<TrackerData> {
-  const [habits, goals, logs] = await db.batch([
+) {
+  return [
     habitQuery(db, ownerId),
     db.prepare("SELECT habit_id, effective_from, period, target_milli, weekdays FROM habit_goals WHERE owner_id = ?").bind(ownerId),
     db.prepare(`
       SELECT id, habit_id, quantity_milli, credited_on, timezone, occurred_at
       FROM habit_logs WHERE owner_id = ? AND credited_on BETWEEN ? AND ? ORDER BY credited_on DESC, occurred_at DESC, id
     `).bind(ownerId, from, through),
-  ]);
+  ];
+}
+
+function trackerResults([habits, goals, logs]: D1Result[]): TrackerData {
   return { habits: habits.results as Habit[], goals: goals.results as Goal[], logs: logs.results as HabitLog[] };
+}
+
+export async function trackerData(db: D1Database, ownerId: string, from?: string, through?: string) {
+  return trackerResults(await db.batch(trackerQueries(db, ownerId, from, through)));
+}
+
+export async function trackerSnapshot(
+  db: D1Database, ownerId: string, issuedAt: number, schedules: D1PreparedStatement,
+) {
+  const [session, owners, scheduleRows, ...tracker] = await db.batch([
+    sessionQuery(db, issuedAt),
+    ownerQuery(db, ownerId),
+    schedules,
+    ...trackerQueries(db, ownerId),
+  ]);
+  const owner = owners.results[0] as Owner | undefined;
+  if (!owner?.chat_id) return { status: "unpaired" } as const;
+  if (!session.results.length) return { status: "deleted" } as const;
+  return { status: "ready", owner, data: trackerResults(tracker), schedules: scheduleRows.results } as const;
 }
 
 export async function saveHabit(

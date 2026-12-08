@@ -8,7 +8,7 @@ import { AFTER_DELETION, InputError, isAfterDeletion, readOwner, requireCurrentS
 export const MAX_SCHEDULES = 12;
 const SNOOZE_MS = 15 * 60_000;
 
-export function readSchedules(db: D1Database, ownerId: string) {
+export function visibleSchedulesQuery(db: D1Database, ownerId: string) {
   return db.prepare(`
     WITH visible AS (
       SELECT s.*, EXISTS (
@@ -21,7 +21,11 @@ export function readSchedules(db: D1Database, ownerId: string) {
       CASE WHEN pending_snooze THEN snoozed_until ELSE ready_at END AS ready_at,
       CASE WHEN pending_snooze OR snoozed_until >= next_due_at THEN snoozed_until END AS snoozed_until
     FROM visible ORDER BY enabled DESC, ready_at
-  `).bind(ownerId).all<Schedule>().then(({ results }) => results);
+  `).bind(ownerId);
+}
+
+export async function readSchedules(db: D1Database, ownerId: string) {
+  return (await visibleSchedulesQuery(db, ownerId).all<Schedule>()).results;
 }
 
 const STALE = "This schedule changed. Refresh the dashboard and try again.";

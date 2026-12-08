@@ -2,14 +2,14 @@ import { isLocalDate, localDate } from "../domain/calendar.ts";
 import { verifyInitData } from "./auth.ts";
 import {
   archiveHabit, correctLog, InputError, isAfterDeletion, quantityMilli, readHabits, readOwner, removeLog, REOPEN_TRACKER, saveHabit,
-  trackerData, validateLog, writeSubmission,
+  trackerSnapshot, validateLog, writeSubmission,
 } from "./data.ts";
 import { json, jsonObject } from "./http.ts";
 import type { Env } from "./index.ts";
 import { languageConsent } from "./language-jobs.ts";
-import { controlSchedule, readSchedules, saveClockPreferences, saveSchedule } from "./schedules.ts";
+import { controlSchedule, saveClockPreferences, saveSchedule, visibleSchedulesQuery } from "./schedules.ts";
 import { coachingConsent } from "./coaching.ts";
-import { deleteOwnerData, exportOwnerData } from "./privacy.ts";
+import { deleteOwnerData, exportSchedulesQuery, formatOwnerExport } from "./privacy.ts";
 
 async function savedOperation(db: D1Database, ownerId: string, operationId: string, habitId: unknown,
   quantity: unknown, date: unknown,
@@ -38,26 +38,33 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
   const { id, issuedAt } = session;
   if (id !== env.TELEGRAM_OWNER_ID) return json({ error: "This tracker is private." }, 403);
 
-  const owner = await readOwner(env.DB, id);
-  if (!owner?.chat_id) return json({ error: "Send /start to the bot, then reopen the Mini App." }, 409);
-  if (!await isAfterDeletion(env.DB, issuedAt)) return reopen();
-  const today = owner.timezone ? localDate(now, owner.timezone) : null;
   const { method } = request;
-
-  if (method === "GET" && path === "/api/dashboard") {
-    const [data, schedules] = await Promise.all([trackerData(env.DB, id), readSchedules(env.DB, id)]);
+  const startBot = () => json({ error: "Send /start to the bot, then reopen the Mini App." }, 409);
+  if (method === "GET" && (path === "/api/dashboard" || path === "/api/export")) {
+    const exporting = path === "/api/export";
+    const query = exporting ? exportSchedulesQuery : visibleSchedulesQuery;
+    const snapshot = await trackerSnapshot(env.DB, id, issuedAt, query(env.DB, id));
+    if (snapshot.status === "deleted") return reopen();
+    if (snapshot.status === "unpaired") return startBot();
+    const { owner, data, schedules } = snapshot;
+    if (exporting) return json(formatOwnerExport(owner, data, schedules, now));
     return json({
       preferences: {
         timezone: owner.timezone, weekStartsOn: owner.week_starts_on,
         aiLogging: owner.ai_logging === 1, aiVoice: owner.ai_voice === 1, aiCoaching: owner.ai_coaching === 1,
       },
-      today,
+      today: owner.timezone ? localDate(now, owner.timezone) : null,
       deliveryEnabled: owner.delivery_enabled === 1,
       deliveryPaused: env.REMINDER_DELIVERY_PAUSED === "true",
       schedules,
       ...data,
     });
   }
+
+  const owner = await readOwner(env.DB, id);
+  if (!owner?.chat_id) return startBot();
+  if (!await isAfterDeletion(env.DB, issuedAt)) return reopen();
+  const today = owner.timezone ? localDate(now, owner.timezone) : null;
 
   if (method === "PUT" && path === "/api/preferences") {
     const body = await jsonObject(request);
@@ -70,8 +77,6 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
     await languageConsent(env.DB, id, body.aiLogging, body.aiVoice, issuedAt);
     return json({ saved: true });
   }
-
-  if (method === "GET" && path === "/api/export") return json(await exportOwnerData(env.DB, owner, now));
 
   if (method === "DELETE" && path === "/api/data") {
     const body = await jsonObject(request);
