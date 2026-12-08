@@ -199,6 +199,7 @@ export async function interpretLog(
     return { status: "clarify", question: "Please confirm which habits you completed and their amounts." };
   }
   const events = [];
+  const evidenceUses = new Map<string, number>();
   const needingAnswer: { unit: string; quantity: unknown; evidence: string; question: string }[] = [];
   for (const item of result.events) {
     const candidate = record(item);
@@ -220,10 +221,22 @@ export async function interpretLog(
       needingAnswer.push({ unit, quantity: candidate.quantity, evidence, question });
     }
     try {
-      events.push(validateLog(relevant, {
+      const event = validateLog(relevant, {
         habitId: habit.id, quantity: candidate.quantity, date: candidate.date, timezone: input.timezone,
         occurredAt: candidate.date === originalDate ? input.original_at : null,
-      }, today));
+      }, today);
+      const clause = candidate.evidence;
+      const key = JSON.stringify([event.habitId, event.date, event.quantityMilli, clause]);
+      const used = evidenceUses.get(key) ?? 0;
+      if (used > 0) {
+        // Repeating a clause in a clarification can confirm the original check-in.
+        const occurrences = Math.max(input.text.split(clause).length, (input.answer ?? "").split(clause).length) - 1;
+        if (used >= occurrences) {
+          return { status: "clarify", question: `What is the total for ${habit.name} in ${habit.unit}?` };
+        }
+      }
+      evidenceUses.set(key, used + 1);
+      events.push(event);
     } catch (error) {
       if (error instanceof InputError) return { status: "clarify", question: error.message };
       throw error;
