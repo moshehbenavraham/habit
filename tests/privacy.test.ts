@@ -79,17 +79,25 @@ test("export is owner-only and confirmed deletion stops queued work and removes 
   assert.equal((await request("data", "DELETE", { confirmation: "delete" })).status, 400);
 
   assert.ok((await request("data", "DELETE", { confirmation: "DELETE" })).ok);
-  assert.equal((await request("dashboard")).status, 409);
+  const checkpoint = await db.prepare("SELECT deleted_at FROM deletion_checkpoint WHERE id = 1").first<number>("deleted_at");
+  assert.ok(checkpoint && checkpoint >= now);
+  const fresh = Math.floor(checkpoint / 1000) * 1000 + 1000;
+  for (const path of ["dashboard", "export"]) {
+    const revoked = await request(path);
+    assert.equal(revoked.status, 401, path);
+    assert.match((await revoked.json() as { error: string }).error, /Reopen the Mini App/);
+    const unpaired = await request(path, "GET", undefined, ownerId, fresh);
+    assert.equal(unpaired.status, 409, path);
+    assert.match((await unpaired.json() as { error: string }).error, /Send \/start/);
+  }
+  assert.equal((await request("data", "DELETE", { confirmation: "DELETE" })).status, 401);
   await runReminders(env, due, async () => { throw Error("deleted delivery must not execute"); });
   for (const table of ["owners", "habits", "habit_goals", "habit_logs", "submissions",
     "schedules", "reminder_deliveries", "language_jobs", "weekly_coaching"]) {
     assert.equal(await db.prepare(`SELECT count(*) AS total FROM ${table}`).first<number>("total"), 0, table);
   }
-  const checkpoint = await db.prepare("SELECT deleted_at FROM deletion_checkpoint WHERE id = 1").first<number>("deleted_at");
-  assert.ok(checkpoint && checkpoint >= now);
   await startOwner(db, ownerId, ownerId, checkpoint);
   assert.equal(await readOwner(db, ownerId), null);
-  const fresh = Math.ceil(checkpoint / 1000) * 1000 + 1000;
   await startOwner(db, ownerId, ownerId, fresh);
   await saveClockPreferences(db, ownerId, "UTC", 0, fresh);
   await languageConsent(db, ownerId, true, true);
