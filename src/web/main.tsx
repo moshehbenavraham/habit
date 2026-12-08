@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { addDays, weekStart } from "../domain/calendar.ts";
 import { currentStreak, goalOn, progressOn, weekReport } from "../domain/habits.ts";
@@ -8,6 +8,7 @@ import { api, telegram } from "./client.ts";
 import type { Dashboard } from "./client.ts";
 import { ActionForm, message } from "./forms.tsx";
 import type { Mutate } from "./forms.tsx";
+import { useLogSubmission } from "./log-submission.ts";
 import { Reminders } from "./reminders.tsx";
 import { DataControls } from "./data-controls.tsx";
 import "./styles.css";
@@ -31,19 +32,18 @@ function focusEditor(heading: HTMLHeadingElement | null) {
   heading?.focus();
 }
 
-function CheckIn({ habit, remaining, mutate }: {
-  habit: Habit; remaining: number; mutate: Mutate;
+function CheckIn({ habit, today, remaining, mutate }: {
+  habit: Habit; today: string; remaining: number; mutate: Mutate;
 }) {
-  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
+  const { retry, save } = useLogSubmission(mutate);
   const [quantity, setQuantity] = useState("");
   return <ActionForm className="check-in" action={async (form) => {
-    await mutate("logs", "POST", { operationId, habitId: habit.id, quantity: Number(form.get("quantity")) });
-    setOperationId(crypto.randomUUID());
+    await save({ habitId: habit.id, quantity: Number(form.get("quantity")), date: today });
     setQuantity("");
   }}>
     <div className="log-form">
       <input aria-label={`Amount for ${habit.name}`} type="number" name="quantity" min="0.001" max="1000000"
-        step="0.001" value={quantity} placeholder={remaining > 0 ? String(remaining / 1000) : undefined}
+        step="0.001" value={quantity} disabled={!!retry} placeholder={remaining > 0 ? String(remaining / 1000) : undefined}
         onChange={(event) => setQuantity(event.target.value)} required />
       <span className="unit">{habit.unit}</span>
       <button className="primary" type="submit" aria-label={`Log ${habit.name}`}>Log</button>
@@ -96,7 +96,7 @@ function Today({ data, today, mutate, showHabits }: {
             <progress aria-label={`${habit.name} progress`} value={Math.min(total, goal.target_milli)}
               max={goal.target_milli} />
           </div>
-          <CheckIn habit={habit} remaining={goal.target_milli - total} mutate={mutate} />
+          <CheckIn habit={habit} today={today} remaining={goal.target_milli - total} mutate={mutate} />
         </li>)}
       </ul>}
     </section>
@@ -175,25 +175,26 @@ function Habits({ data, today, mutate }: { data: Dashboard; today: string; mutat
 function LogForm({ log, habits, today, selectedDate, mutate, close }: {
   log?: HabitLog; habits: Habit[]; today: string; selectedDate: string; mutate: Mutate; close: () => void;
 }) {
-  const [operationId] = useState(() => crypto.randomUUID());
+  const { retry, save } = useLogSubmission(mutate);
   return <ActionForm className="card editor" action={async (form) => {
-    await mutate(log ? `logs/${log.id}` : "logs", log ? "PUT" : "POST", {
-      operationId, habitId: form.get("habitId"), quantity: Number(form.get("quantity")), date: form.get("date"),
-    });
+    const quantity = Number(form.get("quantity"));
+    const date = String(form.get("date") ?? "");
+    if (log) await mutate(`logs/${log.id}`, "PUT", { quantity, date });
+    else await save({ habitId: String(form.get("habitId") ?? ""), quantity, date });
     close();
   }}>
     <h2 ref={focusEditor} tabIndex={-1}>{log ? "Edit entry" : "Add entry"}</h2>
-    <label>Habit<select name="habitId" defaultValue={log?.habit_id} disabled={!!log}>
+    <label>Habit<select name="habitId" defaultValue={log?.habit_id} disabled={!!log || !!retry}>
       {habits.map((habit) => <option key={habit.id} value={habit.id}>{habit.name} · {habit.unit}</option>)}
     </select></label>
     <div className="form-grid">
-      <label>Quantity<input name="quantity" required type="number" min="0.001" max="1000000" step="0.001"
+      <label>Quantity<input name="quantity" required type="number" min="0.001" max="1000000" step="0.001" disabled={!!retry}
         defaultValue={log ? log.quantity_milli / 1000 : undefined} /></label>
-      <label>Date<input name="date" required type="date"
+      <label>Date<input name="date" required type="date" disabled={!!retry}
         max={log && log.credited_on > today ? log.credited_on : today} defaultValue={log?.credited_on ?? selectedDate} /></label>
     </div>
     <div className="actions"><button className="primary" type="submit">Save entry</button>
-      <button type="button" onClick={close}>Cancel</button></div>
+      <button type="button" disabled={!!retry} onClick={close}>Cancel</button></div>
   </ActionForm>;
 }
 
@@ -259,7 +260,8 @@ function History({ data, today, mutate }: { data: Dashboard; today: string; muta
             if (editor !== "new" && editor?.id === log.id) setEditor(null);
           }
         }}>
-          <div className="actions"><button type="button" className="text-action" onClick={() => setEditor(log)}>Edit</button>
+          <div className="actions"><button type="button" className="text-action" disabled={editor === "new"}
+            onClick={() => setEditor(log)}>Edit</button>
             <button type="submit">Delete</button></div>
         </ActionForm>
       </div>)}
@@ -354,6 +356,7 @@ function App() {
     setNotice("");
     window.scrollTo(0, 0);
   };
+  const visiblePage = data?.today ? page : "Settings";
   return <div className={data?.today ? "shell has-nav" : "shell"}>
     <div className="app-rail">
       <header className="app-header">
@@ -374,13 +377,16 @@ function App() {
       {error && <div role="alert" className="card error"><p>{error}</p>
         {!!telegram?.initData && <button className="outline" onClick={() => { setLoading(true); void refresh(); }}>Retry</button>}
       </div>}
-      {data && ((page === "Settings" || !data.today)
-        ? <Settings data={data} mutate={mutate} />
-        : page === "Today"
-          ? <Today data={data} today={data.today} mutate={mutate} showHabits={() => showPage("Habits")} />
-          : page === "Habits"
-            ? <Habits data={data} today={data.today} mutate={mutate} />
-            : <History data={data} today={data.today} mutate={mutate} />)}
+      {data?.today && <>
+        <Activity mode={visiblePage === "Today" ? "visible" : "hidden"}>
+          <Today data={data} today={data.today} mutate={mutate} showHabits={() => showPage("Habits")} />
+        </Activity>
+        {visiblePage === "Habits" && <Habits data={data} today={data.today} mutate={mutate} />}
+        <Activity mode={visiblePage === "History" ? "visible" : "hidden"}>
+          <History data={data} today={data.today} mutate={mutate} />
+        </Activity>
+      </>}
+      {data && visiblePage === "Settings" && <Settings data={data} mutate={mutate} />}
     </main>
   </div>;
 }

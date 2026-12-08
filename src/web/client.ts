@@ -23,6 +23,12 @@ interface TelegramWindow extends Window {
 
 export const telegram = (window as TelegramWindow).Telegram?.WebApp;
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   if (!telegram?.initData) throw new Error("Open the tracker from the bot’s Telegram menu.");
   const response = await fetch(`/api/${path}`, {
@@ -35,6 +41,6 @@ export async function api<T>(path: string, method = "GET", body?: unknown): Prom
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "The tracker could not complete the request.");
+  if (!response.ok) throw new ApiError(result.error || "The tracker could not complete the request.", response.status);
   return result as T;
 }
