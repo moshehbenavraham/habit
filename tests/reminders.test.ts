@@ -81,7 +81,7 @@ test("early and concurrent ticks deliver once and reread a completed habit after
   await Promise.all([fx.tick(due), fx.tick(due)]);
   await fx.tick(due + minute);
   assert.equal(fx.deliveries.length, 1);
-  assert.match(fx.deliveries[0], /Walk/);
+  assert.match(fx.deliveries[0], /^🔔 Reminder · Walk/);
   assert.deepEqual(await fx.status(first), { state: "sent", telegram_message_id: 123, attempt_at: due });
   await fx.tick(due + minute);
   assert.equal((await fx.status(second))?.state, "suppressed");
@@ -160,7 +160,7 @@ test("preferences reschedule local time atomically and the weekly recap has a st
   assert.equal(await fx.status(schedule), null);
   assert.equal((await fx.schedule(schedule)).next_due_at, after.next_due_at);
   await fx.tick(after.ready_at);
-  assert.match(fx.deliveries[0], /Week of 2026-11-30/);
+  assert.match(fx.deliveries[0], /^📊 Weekly summary\nWeek of 2026-11-30/);
   assert.equal((await fx.status(schedule))?.state, "sent");
 });
 
@@ -368,7 +368,9 @@ test("weekly retry backoff starts after coaching and Telegram finish", async (t)
     return { choices: [{ finish_reason: "stop", message: { content: '{"coaching":"Keep walking."}' } }] };
   } } } as unknown as Env;
   try {
-    await runReminders(env, due, async () => {
+    await runReminders(env, due, async (_token, _chat, text) => {
+      assert.match(text, /^📊 Weekly summary/);
+      assert.match(text, /💡 Coaching\nKeep walking\./);
       elapsed += 2000;
       return { status: "limited", retryAfter: 30 };
     });

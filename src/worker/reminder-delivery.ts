@@ -121,7 +121,7 @@ async function startHabitDelivery(db: D1Database, owner: Owner, attempt: Attempt
     habitId, date, date, 1 << weekday(date), ...sendParameters(owner, attempt, now))
     .first<{ name: string; unit: string; remaining: number }>();
   return goal
-    ? `Reminder · ${goal.name}\n${goal.remaining / 1000} ${goal.unit} remaining. Open the Tracker or use /log.`
+    ? `🔔 Reminder · ${goal.name}\n${goal.remaining / 1000} ${goal.unit} remaining. Open the Tracker or use /log.`
     : null;
 }
 
@@ -188,7 +188,10 @@ export async function sendAttempt(
       ${BEGIN_SEND}
       RETURNING (SELECT ai_coaching FROM owners WHERE id = ?) AS ai_coaching
     `).bind(...sendParameters(owner, attempt, now), owner.id).first<{ ai_coaching: number }>();
-    if (permitted) text = coaching && permitted.ai_coaching ? `${report.text}\n\nCoaching\n${coaching}` : report.text;
+    if (permitted) {
+      text = `📊 Weekly summary\n${report.text}`;
+      if (coaching && permitted.ai_coaching) text += `\n\n💡 Coaching\n${coaching}`;
+    }
   }
   if (!text) {
     await finishAttempt(db, owner.id, attempt, "suppressed");
