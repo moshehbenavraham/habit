@@ -4,7 +4,7 @@ import { addDays, weekStart } from "../domain/calendar.ts";
 import { currentStreak, goalOn, progressOn, weekReport } from "../domain/habits.ts";
 import type { CSSProperties } from "react";
 import type { Goal, Habit, HabitLog } from "../domain/habits.ts";
-import { api, telegram } from "./client.ts";
+import { api, ApiError, telegram } from "./client.ts";
 import type { Dashboard } from "./client.ts";
 import { ActionForm, message } from "./forms.tsx";
 import type { Mutate } from "./forms.tsx";
@@ -38,8 +38,8 @@ function CheckIn({ habit, today, remaining, mutate }: {
   const { retry, save } = useLogSubmission(mutate);
   const [quantity, setQuantity] = useState("");
   return <ActionForm className="check-in" action={async (form) => {
-    await save({ habitId: habit.id, quantity: Number(form.get("quantity")), date: today });
-    setQuantity("");
+    const saved = await save({ habitId: habit.id, quantity: Number(form.get("quantity")), expectedToday: today });
+    if (saved) setQuantity("");
   }}>
     <div className="log-form">
       <input aria-label={`Amount for ${habit.name}`} type="number" name="quantity" min="0.001" max="1000000"
@@ -336,11 +336,24 @@ function App() {
     telegram?.ready();
     telegram?.expand();
     void refresh();
+    const refreshOnReturn = () => {
+      if (document.visibilityState === "visible" && !deleted.current) void refresh();
+    };
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => document.removeEventListener("visibilitychange", refreshOnReturn);
   }, [refresh]);
 
   const mutate: Mutate = async (path, method, body) => {
     setNotice("");
-    await api(path, method, body);
+    try {
+      await api(path, method, body);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "day_changed" && !deleted.current) {
+        setNotice(error.message);
+        await refresh();
+      }
+      throw error;
+    }
     if (path === "data" && method === "DELETE") {
       deleted.current = true;
       requestSequence.current++;

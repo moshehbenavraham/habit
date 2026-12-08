@@ -137,6 +137,8 @@ paths:
             schema:
               type: object
               required: [operationId, habitId, quantity]
+              not:
+                required: [date, expectedToday]
               properties:
                 operationId:
                   type: string
@@ -147,14 +149,18 @@ paths:
                 date:
                   type: string
                   format: date
-                  description: Omit to use the owner's current date on the first save.
+                  description: Explicit credited date for an entry in History.
+                expectedToday:
+                  type: string
+                  format: date
+                  description: Date displayed by Today. A new check-in returns 409 with code day_changed when the owner's current day differs. Use a fresh operation ID after refreshing Today.
       responses:
         '200': { $ref: '#/components/responses/Saved', description: Matching check-in already saved }
         '201': { $ref: '#/components/responses/Saved', description: New check-in saved }
         '400': { $ref: '#/components/responses/Invalid' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { $ref: '#/components/responses/Conflict' }
+        '409': { $ref: '#/components/responses/Conflict', description: Setup required, conflicting receipt, or displayed day changed }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/logs/{logId}:
     parameters:
@@ -419,6 +425,7 @@ components:
       required: [error]
       properties:
         error: { type: string }
+        code: { type: string, examples: [day_changed] }
     Identifier:
       type: string
       format: uuid

@@ -19,7 +19,7 @@ Habit, check-in, and schedule mutations require a saved timezone. Dates use `YYY
 
 ### Retry a check-in
 
-Generate a fresh UUID for each intended entry. For a quick check-in, omit `date` and let the Worker resolve the owner's current date. For backdating, send an explicit date when the habit was active.
+Generate a fresh UUID for each intended entry. For a quick check-in, omit `date` and let the Worker resolve the owner's current date. A client displaying Today can send that date as `expectedToday` to reject a stale view. For backdating, send an explicit `date` when the habit was active. Send at most one of these fields.
 
 ```json
 {
@@ -29,7 +29,7 @@ Generate a fresh UUID for each intended entry. For a quick check-in, omit `date`
 }
 ```
 
-After a timeout, repeat the same payload with the same `operationId`. A new entry returns `201`, and a matching saved operation returns `200`, even if the date has rolled over since an undated quick check-in. A conflict returns `409`. If the response reports a conflict or authentication must be refreshed, review History before submitting a new operation.
+After a timeout, repeat the same payload with the same `operationId`. A new entry returns `201`, and a matching saved operation returns `200`, even if the date has rolled over since an undated quick check-in. A conflict returns `409`. The `day_changed` code means the displayed day has changed and the client should refresh Today before starting a new check-in with a fresh operation ID. The rejected operation never creates an entry. If the response reports a conflict or authentication must be refreshed, review History before submitting a new operation.
 
 ### Errors
 
@@ -39,7 +39,7 @@ Error bodies have the form `{"error":"message"}`. Use the status and the respons
 - `401` means the signed launch was rejected, expired, or is older than a deletion. Reopen from the bot menu.
 - `403` means owner setup is incomplete or a different Telegram account tried to access the tracker.
 - `404` means the route or method has no handler.
-- `409` means the owner must finish setup or a prior check-in conflicts with the request.
+- `409` means the owner must finish setup or the displayed day or prior check-in conflicts with the request.
 - `503` indicates maintenance or a temporary Worker failure.
 
 ## Telegram webhook

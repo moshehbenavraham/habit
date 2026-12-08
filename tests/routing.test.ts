@@ -109,13 +109,13 @@ test("quick check-ins use the owner's current day and retries retain their origi
   const beforeMidnight = Date.parse("2026-12-06T21:59:59Z");
   const afterMidnight = Date.parse("2026-12-06T22:00:01Z");
   const initData = signInitData(beforeMidnight);
-  const web = (path: string, now: number, body?: unknown) => dashboardApi(
+  const web = (path: string, now: number, body?: unknown, requestEnv = env) => dashboardApi(
     new Request("https://habit.test" + path, {
       method: body === undefined ? "GET" : "POST",
       headers: { "X-Telegram-Init-Data": initData },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
-    env, path, now,
+    requestEnv, path, now,
   );
 
   await startOwner(db, ownerId, ownerId);
@@ -135,6 +135,44 @@ test("quick check-ins use the owner's current day and retries retain their origi
   assert.equal((await log(afterMidnight, { ...after, habitId: crypto.randomUUID() })).status, 409);
   assert.equal((await log(afterMidnight, { ...after, date: oldDay })).status, 409);
 
+  const rollover = { operationId: crypto.randomUUID(), habitId, quantity: 5, expectedToday: oldDay };
+  assert.equal((await log(beforeMidnight, rollover)).status, 201);
+  assert.equal((await log(afterMidnight, rollover)).status, 200);
+  const stale = await log(afterMidnight, { ...rollover, operationId: crypto.randomUUID() });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json() as { code: string }).code, "day_changed");
+  const overlapping = { ...rollover, operationId: crypto.randomUUID() };
+  const writeReached = Promise.withResolvers<void>();
+  const releaseWrite = Promise.withResolvers<void>();
+  const paused = {
+    ...env,
+    DB: {
+      prepare: db.prepare.bind(db),
+      batch: async (statements: D1PreparedStatement[]) => {
+        writeReached.resolve();
+        await releaseWrite.promise;
+        return db.batch(statements);
+      },
+    } as D1Database,
+  };
+  const firstSave = web("/api/logs", beforeMidnight, overlapping, paused);
+  try {
+    await Promise.race([writeReached.promise, firstSave.then(() => assert.fail("Expected the first save to reach D1"))]);
+    const lateRetry = await log(afterMidnight, overlapping);
+    assert.equal(lateRetry.status, 409);
+    assert.equal((await lateRetry.json() as { code: string }).code, "day_changed");
+  } finally {
+    releaseWrite.resolve();
+  }
+  const rejected = await firstSave;
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json() as { code: string }).code, "day_changed");
+
+  const current = { operationId: crypto.randomUUID(), habitId, quantity: 6, expectedToday: newDay };
+  assert.equal((await log(afterMidnight, current)).status, 201);
+  await assert.rejects(log(afterMidnight, { ...current, operationId: crypto.randomUUID(), date: oldDay }),
+    /Provide a valid displayed day or an explicit check-in date/);
+
   const backdate = { operationId: crypto.randomUUID(), habitId, quantity: 8, date: oldDay };
   assert.equal((await log(afterMidnight, backdate)).status, 201);
   assert.equal((await log(afterMidnight, backdate)).status, 200);
@@ -148,7 +186,7 @@ test("quick check-ins use the owner's current day and retries retain their origi
   };
   assert.equal(today, newDay);
   assert.deepEqual(logs.map((row) => [row.credited_on, row.quantity_milli]).sort(), [
-    [oldDay, 3_000], [oldDay, 8_000], [oldDay, winner], [newDay, 4_000],
+    [oldDay, 3_000], [oldDay, 5_000], [oldDay, 8_000], [oldDay, winner], [newDay, 4_000], [newDay, 6_000],
   ].sort());
 });
 

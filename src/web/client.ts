@@ -24,7 +24,7 @@ interface TelegramWindow extends Window {
 export const telegram = (window as TelegramWindow).Telegram?.WebApp;
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message);
   }
 }
@@ -41,6 +41,6 @@ export async function api<T>(path: string, method = "GET", body?: unknown): Prom
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await response.json();
-  if (!response.ok) throw new ApiError(result.error || "The tracker could not complete the request.", response.status);
+  if (!response.ok) throw new ApiError(result.error || "The tracker could not complete the request.", response.status, result.code);
   return result as T;
 }
