@@ -200,6 +200,37 @@ test("a claimed weekly-target habit uses the current week start when sending", a
   assert.equal((await fx.schedule(id)).revision, 1);
 });
 
+test("changing the week start preserves an overdue recap and never reopens its delivery", async (t) => {
+  const fx = await setup(t);
+  const id = await saveSchedule(fx.db, await fx.owner(), due - minute, {
+    kind: "weekly", minute: 21 * 60, weekdays: 2,
+  });
+  const mondayOwner = await fx.owner();
+  await saveClockPreferences(fx.db, ownerId, timezone, 0, due + 1);
+  await claimReminders(fx.db, mondayOwner, due + 1);
+  assert.equal(await fx.status(id), null);
+  assert.equal((await fx.schedule(id)).next_due_at, due);
+  fx.result({ status: "uncertain" });
+  await fx.tick(due + 1);
+  assert.match(fx.deliveries[0], /Week of 2026-11-29/);
+  assert.equal((await fx.status(id))?.state, "uncertain");
+
+  await saveClockPreferences(fx.db, ownerId, timezone, 1, due + minute);
+  await fx.tick(due + minute);
+  assert.equal(fx.deliveries.length, 1);
+  assert.equal((await fx.status(id))?.state, "uncertain");
+  assert.equal((await fx.schedule(id)).next_due_on, "2026-12-14");
+
+  fx.result({ status: "sent", messageId: 456 });
+  const next = (await fx.schedule(id)).next_due_at;
+  await fx.tick(next);
+  assert.equal((await fx.status(id))?.telegram_message_id, 456);
+  await saveClockPreferences(fx.db, ownerId, timezone, 0, next + 1);
+  await fx.tick(next + 1);
+  assert.equal(fx.deliveries.length, 2);
+  assert.equal((await fx.status(id))?.state, "sent");
+});
+
 test("a weekly recap uses its claimed week even when delivered by an older tick", async (t) => {
   const fx = await setup(t);
   const walk = await saveHabit(fx.db, ownerId, "2026-11-29", {
