@@ -66,8 +66,8 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
   }
 
   const owner = await readOwner(env.DB, id);
-  if (!owner?.chat_id) return startBot();
   if (!await isAfterDeletion(env.DB, issuedAt)) return reopen();
+  if (!owner?.chat_id) return startBot();
   const today = owner.timezone ? localDate(now, owner.timezone) : null;
 
   if (method === "PUT" && path === "/api/preferences") {

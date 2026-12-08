@@ -120,9 +120,9 @@ export async function trackerSnapshot(
     schedules,
     ...trackerQueries(db, ownerId),
   ]);
+  if (!session.results.length) return { status: "deleted" } as const;
   const owner = owners.results[0] as Owner | undefined;
   if (!owner?.chat_id) return { status: "unpaired" } as const;
-  if (!session.results.length) return { status: "deleted" } as const;
   return { status: "ready", owner, data: trackerResults(tracker), schedules: scheduleRows.results } as const;
 }
 
