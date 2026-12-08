@@ -487,7 +487,7 @@ fieldset { min-width: 0; }
     grid-template-columns: clamp(11rem, 17.2vw, 16rem) minmax(0, 1fr);
   }
 
-  .app-rail { position: sticky; top: 0; align-self: start; min-height: 100vh; }
+  .app-rail { position: sticky; top: 0; align-self: start; height: 100dvh; overflow-y: auto; }
   .app-header {
     min-height: clamp(142px, 12vw, 172px);
     padding: 25px clamp(15px, 2.3vw, 35px);
