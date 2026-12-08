@@ -225,9 +225,10 @@ test("a repeated AI candidate needs separate evidence for each check-in", async 
   const habit = { id: "walk", name: "Walk", unit: "minutes", active_from: "2026-12-01", archived_on: null };
   const evidence = "walked 20 minutes";
   const candidate = { habitId: habit.id, quantity: 20, unit: habit.unit, date: "2026-12-07", evidence };
+  let candidates = [candidate, candidate];
   const ai = { run: async () => ({
     choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
-      status: "events", events: [candidate, candidate],
+      status: "events", events: candidates,
     }) } }],
   }) } as unknown as Ai;
   const interpret = (text: string, answer: string | null = null) =>
@@ -238,4 +239,12 @@ test("a repeated AI candidate needs separate evidence for each check-in", async 
   const repeated = await interpret(evidence + ", then " + evidence);
   assert.equal(repeated.status, "events");
   if (repeated.status === "events") assert.deepEqual(repeated.events.map((event) => event.quantityMilli), [20_000, 20_000]);
+
+  const shorter = "20 minutes";
+  candidates = [{ ...candidate, evidence: shorter }, candidate];
+  assert.equal((await interpret(evidence)).status, "clarify");
+  assert.equal((await interpret(evidence, shorter)).status, "clarify");
+  const separate = await interpret(evidence + ", then another " + shorter);
+  assert.equal(separate.status, "events");
+  if (separate.status === "events") assert.deepEqual(separate.events.map((event) => event.quantityMilli), [20_000, 20_000]);
 });

@@ -200,6 +200,27 @@ test("a claimed weekly-target habit uses the current week start when sending", a
   assert.equal((await fx.schedule(id)).revision, 1);
 });
 
+test("a weekly recap uses its claimed week even when delivered by an older tick", async (t) => {
+  const fx = await setup(t);
+  const walk = await saveHabit(fx.db, ownerId, "2026-11-29", {
+    name: "Walk", unit: "minutes", target: 20, period: "day", weekdays: 127,
+  });
+  await writeSubmission(fx.db, ownerId, "telegram", "recap-sunday", [{
+    habitId: walk, date: "2026-11-29", quantityMilli: 20_000, timezone, occurredAt: null,
+  }], due);
+  const id = await saveSchedule(fx.db, await fx.owner(), due - minute, {
+    kind: "weekly", minute: 21 * 60, weekdays: 2,
+  });
+  const mondayOwner = await fx.owner();
+  await saveClockPreferences(fx.db, ownerId, timezone, 0, due - minute);
+  await claimReminders(fx.db, await fx.owner(), due);
+  await deliverReminders(fx.env, mondayOwner, due, fx.deliver);
+
+  assert.match(fx.deliveries[0], /Week of 2026-11-29/);
+  assert.match(fx.deliveries[0], /1 complete days · 0 partial · 6 missed/);
+  assert.equal((await fx.status(id))?.state, "sent");
+});
+
 test("snoozing a queued delivery defers that occurrence rather than tomorrow's", async (t) => {
   const fx = await setup(t);
   const id = await fx.create(await fx.habit("Walk"));

@@ -128,7 +128,7 @@ async function startHabitDelivery(db: D1Database, owner: Owner, attempt: Attempt
 async function recapReport(db: D1Database, owner: Owner, start: string) {
   const end = addDays(start, 6);
   const data = await trackerData(db, owner.id, start, end);
-  const days = weekReport(data, start, addDays(end, 1), owner.week_starts_on);
+  const days = weekReport(data, start, addDays(end, 1), weekday(start));
   const complete = days.filter((day) => day.scheduled && day.completed === day.scheduled).length;
   const partial = days.filter((day) => day.completed + day.partial > 0 && day.completed < day.scheduled).length;
   const missed = days.filter((day) => day.scheduled && day.missed === day.scheduled).length;
