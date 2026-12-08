@@ -4,6 +4,7 @@ import { sameSecret, telegramId } from "./auth.ts";
 import {
   InputError, isAfterDeletion, readHabits, readOwner, startOwner, trackerData, validateLog, writeSubmission,
 } from "./data.ts";
+import { checkInMessage } from "./check-in-feedback.ts";
 import { json, jsonObject, record } from "./http.ts";
 import type { Env } from "./index.ts";
 import { answerLanguage, processLanguage, queueLanguage } from "./language-jobs.ts";
@@ -127,9 +128,9 @@ export async function telegramWebhook(request: Request, env: Env, now: number, c
       habitId: habit.id, quantity: Number(quantity), date: creditedOn, timezone: owner.timezone,
       occurredAt: explicitDate ? null : occurredAt,
     }, today);
-    const accepted = await writeSubmission(env.DB, userId, "telegram", String(update.update_id), [event], now, false, sentAt);
-    return accepted
-      ? reply(chatId, `Logged ${event.quantityMilli / 1000} ${habit.unit} for ${habit.name} on ${event.date}.`)
+    const milestones = await writeSubmission(env.DB, userId, "telegram", String(update.update_id), [event], now, false, sentAt);
+    return milestones
+      ? reply(chatId, checkInMessage(`Logged ${event.quantityMilli / 1000} ${habit.unit} for ${habit.name} on ${event.date}.`, milestones))
       : json({ ok: true });
   } catch (error) {
     if (error instanceof InputError) return reply(chatId, error.message);

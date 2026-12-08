@@ -79,7 +79,11 @@ test("a voice receipt records the same event as typed input and purges its audio
       }) } }] };
     },
   } } as unknown as Env;
-  const deliver = async () => ({ status: "sent" as const, messageId: 15 });
+  const messages: string[] = [];
+  const deliver = async (_token: string, _chat: string, text: string) => {
+    messages.push(text);
+    return { status: "sent" as const, messageId: messages.length };
+  };
   const transport: typeof fetch = async (url) => String(url).endsWith("getFile")
     ? Response.json({ ok: true, result: { file_path: "voice/sample.oga" } })
     : new Response("OggS");
@@ -89,6 +93,11 @@ test("a voice receipt records the same event as typed input and purges its audio
   await queueLanguage(db, ownerId, "71", "Yesterday I walked twenty minutes.", timezone, now, now);
   await processLanguage(env, ownerId, "71", now, deliver, readVoice);
   assert.equal(voiceCalls, 1);
+  assert.match(messages[0], /^✅ Logged 1 habit entry/);
+  assert.match(messages[0], /🏆 Walk complete for 2026-12-06/);
+  assert.match(messages[0], /🎉 You did it!/);
+  assert.match(messages[1], /^✅ Logged 1 habit entry/);
+  assert.doesNotMatch(messages[1], /🏆|🎉/u);
   const { logs } = await trackerData(db, ownerId);
   assert.equal(logs.length, 2);
   assert.ok(logs.every((log) => log.habit_id === walk && log.quantity_milli === 20_000 && log.credited_on === "2026-12-06"));

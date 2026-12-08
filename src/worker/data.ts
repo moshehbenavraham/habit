@@ -1,6 +1,7 @@
-import { isLocalDate, isTimezone } from "../domain/calendar.ts";
+import { addDays, isLocalDate, isTimezone } from "../domain/calendar.ts";
 import { activeOn } from "../domain/habits.ts";
 import type { Goal, Habit, HabitLog, Owner, TrackerData } from "../domain/habits.ts";
+import { checkInMilestones } from "./check-in-feedback.ts";
 
 const MAX_QUANTITY = 1_000_000;
 
@@ -91,15 +92,19 @@ function habitQuery(db: D1Database, ownerId: string) {
 }
 
 function trackerQueries(
-  db: D1Database, ownerId: string, from = "0000-01-01", through = "9999-12-31",
+  db: D1Database, ownerId: string, window: { from?: string; through?: string } | { days: string[] } = {},
 ) {
+  const [dateFilter, ...dates] = "days" in window
+    ? ["credited_on IN (SELECT value FROM json_each(?))", JSON.stringify(window.days)]
+    : ["credited_on BETWEEN ? AND ?", window.from ?? "0000-01-01", window.through ?? "9999-12-31"];
   return [
     habitQuery(db, ownerId),
     db.prepare("SELECT habit_id, effective_from, period, target_milli, weekdays FROM habit_goals WHERE owner_id = ?").bind(ownerId),
     db.prepare(`
       SELECT id, habit_id, quantity_milli, credited_on, timezone, occurred_at
-      FROM habit_logs WHERE owner_id = ? AND credited_on BETWEEN ? AND ? ORDER BY credited_on DESC, occurred_at DESC, id
-    `).bind(ownerId, from, through),
+      FROM habit_logs WHERE owner_id = ? AND ${dateFilter}
+      ORDER BY credited_on DESC, occurred_at DESC, id
+    `).bind(ownerId, ...dates),
   ];
 }
 
@@ -108,7 +113,7 @@ function trackerResults([habits, goals, logs]: D1Result[]): TrackerData {
 }
 
 export async function trackerData(db: D1Database, ownerId: string, from?: string, through?: string) {
-  return trackerResults(await db.batch(trackerQueries(db, ownerId, from, through)));
+  return trackerResults(await db.batch(trackerQueries(db, ownerId, { from, through })));
 }
 
 export async function trackerSnapshot(
@@ -222,7 +227,7 @@ export function logInserts(
 export async function writeSubmission(
   db: D1Database, ownerId: string, source: "telegram" | "dashboard", sourceKey: string,
   events: LogEvent[], now: number, requiresConsent = false, requestAt: number | null = null,
-): Promise<boolean> {
+): Promise<string[] | null> {
   if (events.length < 1 || events.length > 8) throw new InputError("Log one to eight events at a time.");
   for (const event of events) {
     if (!isLocalDate(event.date) || !isTimezone(event.timezone) ||
@@ -238,7 +243,7 @@ export async function writeSubmission(
     WHERE j.owner_id = ? AND j.update_id = ? AND j.state = 'accepted' AND j.expires_at > ? AND o.ai_logging = 1
       AND (j.uses_voice = 0 OR o.ai_voice = 1)
   `;
-  const results = await db.batch([
+  const writes = [
     db.prepare(`
       INSERT INTO submissions (id, owner_id, source, source_key, state, interpretation, created_at)
       SELECT ?, ?, ?, ?, 'accepted', ?, ?
@@ -249,16 +254,36 @@ export async function writeSubmission(
           OR h.archived_on <= json_extract(event.value, '$.date')
       )
       ON CONFLICT (owner_id, source, source_key) DO NOTHING
+      RETURNING (SELECT week_starts_on FROM owners WHERE id = ?) AS week_starts_on
     `).bind(id, ownerId, source, sourceKey, interpretation, now, requestAt, Number(requiresConsent), ownerId,
-      sourceKey, now, interpretation, ownerId),
+      sourceKey, now, interpretation, ownerId, ownerId),
     ...logInserts(db, ownerId, id, events),
     db.prepare("UPDATE submissions SET state = 'complete' WHERE owner_id = ? AND id = ?").bind(ownerId, id),
-  ]);
-  if (results[0].meta.changes === 1) return true;
+  ];
+  if (requiresConsent) {
+    writes.push(db.prepare(`
+      UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL
+      WHERE owner_id = ? AND update_id = ? AND EXISTS (${eligibleJob})
+        AND EXISTS (SELECT 1 FROM submissions
+          WHERE owner_id = ? AND source = 'telegram' AND source_key = ? AND state = 'complete')
+    `).bind(ownerId, sourceKey, ownerId, sourceKey, now, ownerId, sourceKey));
+  }
+
+  const dates = [...new Set(events.map((event) => event.date))].sort();
+  // Any owner week start falls within the seven days ending on the credited date.
+  const days = [...new Set(dates.flatMap((date) => Array.from({ length: 7 }, (_, offset) => addDays(date, -offset))))];
+  // Finish AI receipts and read the progress snapshot in the same transaction as the new logs.
+  const results = await db.batch([...writes, ...trackerQueries(db, ownerId, { days })]);
+  if (results[0].meta.changes === 1) {
+    const { week_starts_on } = results[0].results[0] as Pick<Owner, "week_starts_on">;
+    return checkInMilestones(trackerResults(results.slice(writes.length)), id, dates, week_starts_on);
+  }
+  // A job saved before this change may still be waiting for its confirmation.
+  if (requiresConsent && results[writes.length - 1].meta.changes === 1) return [];
   const existing = await db.prepare(
     "SELECT 1 FROM submissions WHERE owner_id = ? AND source = ? AND source_key = ?",
   ).bind(ownerId, source, sourceKey).first();
-  if (existing || (requestAt !== null && !await isAfterDeletion(db, requestAt))) return false;
+  if (existing || (requestAt !== null && !await isAfterDeletion(db, requestAt))) return null;
   if (requiresConsent && !await db.prepare(eligibleJob).bind(ownerId, sourceKey, now).first()) {
     throw new InputError("AI logging is no longer authorized for this entry.");
   }

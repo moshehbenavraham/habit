@@ -472,7 +472,10 @@ fieldset { min-width: 0; }
   font-weight: 700;
   margin-bottom: 10px;
   overflow-wrap: anywhere;
+  white-space: pre-line;
 }
+
+.notice:empty { margin-bottom: 0; }
 
 @media (min-width: 520px) and (max-width: 899px) {
   .habit-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 20px; }

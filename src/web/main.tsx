@@ -345,8 +345,9 @@ function App() {
 
   const mutate: Mutate = async (path, method, body) => {
     setNotice("");
+    let result;
     try {
-      await api(path, method, body);
+      result = await api<{ message?: string }>(path, method, body);
     } catch (error) {
       if (error instanceof ApiError && error.code === "day_changed" && !deleted.current) {
         setNotice(error.message);
@@ -364,7 +365,7 @@ function App() {
       return;
     }
     if (deleted.current) return;
-    setNotice("Saved.");
+    setNotice(result.message ?? "Saved.");
     await refresh();
   };
   const showPage = (next: Page) => {
@@ -389,7 +390,7 @@ function App() {
       </nav>}
     </div>
     <main className="workspace">
-      {!!notice && <p className="notice" role="status">{notice}</p>}
+      <p className="notice" role="status">{notice}</p>
       {loading && <p role="status" className="card">Loading tracker…</p>}
       {error && <div role="alert" className="card error"><p>{error}</p>
         {!!telegram?.initData && <button className="outline" onClick={() => { setLoading(true); void refresh(); }}>Retry</button>}
