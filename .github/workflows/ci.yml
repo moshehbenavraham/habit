@@ -1,7 +1,11 @@
 name: Verify
 on:
+  pull_request:
   push:
-    branches: [main, "feature/**"]
+    branches: [main]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
