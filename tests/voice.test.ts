@@ -60,7 +60,7 @@ test("a voice receipt records the same event as typed input and purges its audio
 
   let voiceCalls = 0;
   let transcript = "Yesterday I walked twenty minutes.";
-  let evidence = "walked twenty minutes";
+  let evidence = ["walked twenty minutes"];
   let quantity = 20;
   const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token, AI: {
     run: async (model: string, input: { messages?: { content: string }[]; audio?: string }, options?: { signal: AbortSignal }) => {
@@ -73,8 +73,9 @@ test("a voice receipt records the same event as typed input and purges its audio
       const details = JSON.parse(input.messages![1].content);
       assert.equal(details.text, transcript);
       return { choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
-        status: "events", events: [{ habitId: walk, unit: "minutes", quantity, date: "2026-12-06",
-          evidence }],
+        status: "events", events: evidence.map((clause) => ({
+          habitId: walk, unit: "minutes", quantity, date: "2026-12-06", evidence: clause,
+        })),
       }) } }] };
     },
   } } as unknown as Env;
@@ -96,8 +97,19 @@ test("a voice receipt records the same event as typed input and purges its audio
   ).bind(ownerId).first();
   assert.deepEqual(entry, { text: null, voice_file_id: null, answer: null, interpretation: null });
 
+  evidence = ["walked twenty minutes", "twenty minutes"];
+  await queueLanguage(db, ownerId, "75", transcript, timezone, now, now);
+  await queueLanguage(db, ownerId, "76", null, timezone, now, now, "voice-5");
+  await processLanguage(env, ownerId, "75", now, deliver, readVoice);
+  await processLanguage(env, ownerId, "76", now, deliver, readVoice);
+  const { results: duplicates } = await db.prepare(
+    "SELECT state FROM language_jobs WHERE owner_id = ? AND update_id IN ('75', '76')",
+  ).bind(ownerId).all();
+  assert.deepEqual(duplicates, [{ state: "clarify" }, { state: "clarify" }]);
+  assert.equal((await trackerData(db, ownerId)).logs.length, 2);
+
   transcript = "Yesterday I walked a few minutes.";
-  evidence = "walked a few minutes";
+  evidence = ["walked a few minutes"];
   await queueLanguage(db, ownerId, "73", null, timezone, now, now, "voice-3");
   await processLanguage(env, ownerId, "73", now, deliver, readVoice);
   assert.equal((await trackerData(db, ownerId)).logs.length, 2);
@@ -105,7 +117,7 @@ test("a voice receipt records the same event as typed input and purges its audio
     .bind(ownerId).first("state"), "clarify");
 
   transcript = "Yesterday I walked one and a half minutes.";
-  evidence = "walked one and a half minutes";
+  evidence = ["walked one and a half minutes"];
   quantity = 1.5;
   await queueLanguage(db, ownerId, "74", null, timezone, now, now, "voice-4");
   await processLanguage(env, ownerId, "74", now, deliver, readVoice);
@@ -115,7 +127,7 @@ test("a voice receipt records the same event as typed input and purges its audio
   await languageConsent(db, ownerId, true, false);
   assert.equal((await readOwner(db, ownerId))?.ai_logging, 1);
   await processLanguage(env, ownerId, "72", now, deliver, readVoice);
-  assert.equal(voiceCalls, 3);
+  assert.equal(voiceCalls, 4);
 });
 
 test("Telegram voice intake rejects oversized audio and queues an owner note only after both opt-ins", async (t) => {
