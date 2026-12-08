@@ -17,6 +17,8 @@
 
 ## Use Habit in Telegram
 
+![Telegram chat with habit check-ins and reminders alongside the Mini App showing two completed habits](docs/assets/habit-tracker-app.png)
+
 1. As the configured owner, send `/start` to [@track_habitbot](https://t.me/track_habitbot) in private and open **Tracker** from its menu. For your own deployment, use the bot you configured.
 2. Set your time zone in **Settings**, then create a habit under **Habits**. For example, create **Walk** with a target of **20 minutes per day** and pick the days you want to track it.
 3. Send `/log 12 Walk` to record 12 minutes. Send `/today` or open **Today** in the Mini App to see your progress.
