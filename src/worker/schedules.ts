@@ -61,6 +61,11 @@ export async function saveSchedule(
   const scheduleId = id ?? crypto.randomUUID();
   const target = kind === "habit" ? habitId : null;
   const notes = scheduleNotes(input.notes);
+  const currentRule = id ? await db.prepare(
+    "SELECT kind, habit_id, minute, weekdays, timezone FROM schedules WHERE owner_id = ? AND id = ? AND revision = ?",
+  ).bind(owner.id, id, revision).first<Pick<Schedule, "kind" | "habit_id" | "minute" | "weekdays" | "timezone">>() : null;
+  const sameRule = Number(currentRule?.kind === kind && currentRule.habit_id === target &&
+    currentRule.minute === minute && currentRule.weekdays === weekdays && currentRule.timezone === timezone);
   const canSave = `
     EXISTS (SELECT 1 FROM owners WHERE id = ? AND timezone = ? AND week_starts_on = ?)
       AND (? IS NULL OR EXISTS (SELECT 1 FROM habits WHERE owner_id = ? AND id = ? AND archived_on IS NULL))
@@ -69,9 +74,12 @@ export async function saveSchedule(
   const guard = [owner.id, timezone, owner.week_starts_on, target, owner.id, target, issuedAt];
   const mutation = id ? db.prepare(`
     UPDATE schedules SET kind = ?, habit_id = ?, minute = ?, weekdays = ?, timezone = ?, revision = revision + 1,
-      snoozed_until = NULL, next_due_at = ?, next_due_on = ?, notes = coalesce(?, notes)
+      snoozed_until = CASE WHEN ? THEN snoozed_until END,
+      next_due_at = CASE WHEN ? THEN next_due_at ELSE ? END,
+      next_due_on = CASE WHEN ? THEN next_due_on ELSE ? END, notes = coalesce(?, notes)
     WHERE owner_id = ? AND id = ? AND revision = ? AND canceled = 0 AND ${canSave}
-  `).bind(kind, target, minute, weekdays, timezone, next.at, next.date, notes, owner.id, scheduleId, revision, ...guard)
+  `).bind(kind, target, minute, weekdays, timezone, sameRule, sameRule, next.at, sameRule, next.date, notes,
+      owner.id, scheduleId, revision, ...guard)
     : db.prepare(`
       INSERT INTO schedules (id, owner_id, habit_id, kind, minute, weekdays, timezone, next_due_at, next_due_on, notes)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${canSave}
@@ -81,6 +89,11 @@ export async function saveSchedule(
   const [saved] = await db.batch([
     mutation,
     db.prepare("UPDATE owners SET schedule_revision = schedule_revision + 1 WHERE id = ? AND changes() = 1").bind(owner.id),
+    ...(sameRule ? [db.prepare(`
+      UPDATE reminder_deliveries SET schedule_revision = schedule_revision + 1
+      WHERE owner_id = ? AND schedule_id = ? AND schedule_revision = ?
+        AND state IN ('claimed', 'retry', 'sending') AND changes() = 1
+    `).bind(owner.id, scheduleId, revision)] : []),
   ]);
   if (saved.meta.changes !== 1) {
     await requireCurrentSession(db, issuedAt);

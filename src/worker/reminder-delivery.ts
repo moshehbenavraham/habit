@@ -155,11 +155,14 @@ async function recapReport(db: D1Database, owner: Owner, start: string) {
 function finishAttempt(
   db: D1Database, ownerId: string, attempt: Attempt, state: string, messageId: number | null = null, retryAt = 0,
 ) {
+  // A rule-preserving edit can move an in-flight send to the new schedule revision.
+  // Its state and ready_at still identify the same send, including when the receipt arrives late.
   return db.prepare(`
     UPDATE reminder_deliveries SET state = ?, telegram_message_id = ?, ready_at = ?
-    WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ? AND state = ? AND schedule_revision = ? AND ready_at = ?
+    WHERE owner_id = ? AND schedule_id = ? AND occurrence_key = ? AND state = ? AND ready_at = ?
+      AND (schedule_revision = ? OR state = 'sending')
   `).bind(state, messageId, retryAt, ownerId, attempt.schedule_id, attempt.occurrence_key, attempt.state,
-    attempt.schedule_revision, attempt.ready_at).run();
+    attempt.ready_at, attempt.schedule_revision).run();
 }
 
 export async function sendAttempt(
