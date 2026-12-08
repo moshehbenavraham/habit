@@ -17,7 +17,7 @@ Rebuild frontend assets with `npm run build` after editing the Mini App. Wrangle
 
 ## Check a change
 
-The GitHub **Verify** workflow runs on pushes to `main` and `feature/**`. Run its checks locally with the same Node version as the workflow.
+The GitHub **Verify** workflow runs on pull requests, including stacked pull requests and base changes, and on pushes to `main`. New PR runs can supersede earlier runs for that PR. Each push to `main` gets its own run. Run its checks locally with the same Node version as the workflow.
 
 ```sh
 npm run check
@@ -35,7 +35,7 @@ Exercise both chat and the Mini App when a change touches shared logging, dates,
 
 ## Submit a change
 
-Use a `feature/` branch and open a pull request against `main`. Explain the behavior that changed and give the checks you ran. Update the user guide for changes visible to the owner, the API reference and schema for HTTP contract changes, and the deployment or operations guide for configuration and recovery changes. Append a migration for schema changes and preserve the order of migrations already applied to deployed databases.
+Open a pull request against `main` or against the preceding branch in a stack. Explain the behavior that changed and give the checks you ran. Update the user guide for changes visible to the owner, the API reference and schema for HTTP contract changes, and the deployment or operations guide for configuration and recovery changes. Append a migration for schema changes and preserve the order of migrations already applied to deployed databases.
 
 Use synthetic IDs and values in tests, examples, and issue reports. Discuss ordinary bugs in GitHub Issues with reproduction steps, the expected result, and the commit or release you tested. Send sensitive findings privately. [Security reporting](security.md#report-a-security-issue)
 
