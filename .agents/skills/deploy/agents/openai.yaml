@@ -1,0 +1,3 @@
+interface:
+  display_name: "Deploy Habit"
+  short_description: "Deploy Habit to production and verify the live release"
