@@ -438,6 +438,31 @@ test("timezone changes clear the old local snooze without changing the new wall 
   assert.ok(after.ready_at < before.ready_at);
 });
 
+test("a long weekly summary keeps its text valid at an emoji boundary", async (t) => {
+  const fx = await setup(t);
+  const headline = "Week of 2026-11-30\n0 complete days · 1 partial · 6 missed";
+  const firstNames = Array.from({ length: 37 }, (_, index) => String(index).padStart(2, "0").padEnd(80, "x"));
+  const prefix = [headline, ...firstNames.map((name) => name + " · 1 units")].join("\n") + "\n";
+  const lastNamePrefix = "z".repeat(3499 - prefix.length);
+  const names = [...firstNames, lastNamePrefix + "🧘"];
+  const habitIds = await Promise.all(names.map((name) => saveHabit(fx.db, ownerId, "2026-11-30", {
+    name, unit: "units", target: 20, period: "day", weekdays: 127,
+  })));
+  for (let offset = 0; offset < habitIds.length; offset += 8) {
+    await writeSubmission(fx.db, ownerId, "dashboard", "weekly-recap-" + offset,
+      habitIds.slice(offset, offset + 8).map((habitId) => ({
+        habitId, date: "2026-12-06", quantityMilli: 1_000, timezone, occurredAt: null,
+      })), due - minute);
+  }
+  await saveSchedule(fx.db, await fx.owner(), due - minute, {
+    kind: "weekly", minute: 21 * 60, weekdays: 2, notes: "Full notes still follow the report.",
+  });
+  await fx.tick(due);
+  assert.equal(fx.deliveries.length, 1);
+  assert.equal(fx.deliveries[0].isWellFormed(), true);
+  assert.equal(fx.deliveries[0], "📊 Weekly summary\n" + prefix + lastNamePrefix + "\n\nFull notes still follow the report.");
+});
+
 test("weekly retry backoff starts after coaching and Telegram finish", async (t) => {
   const fx = await setup(t);
   await fx.habit("Walk");

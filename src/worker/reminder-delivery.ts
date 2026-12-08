@@ -140,7 +140,7 @@ async function recapReport(db: D1Database, owner: Owner, start: string) {
   const lines = data.habits.filter((habit) => totals.has(habit.id)).map((habit) =>
     `${habit.name} · ${totals.get(habit.id)! / 1000} ${habit.unit}`);
   const text = [`Week of ${start}`, `${complete} complete days · ${partial} partial · ${missed} missed`, ...lines]
-    .join("\n").slice(0, 3500);
+    .join("\n").slice(0, 3500).replace(/[\uD800-\uDBFF]$/, "");
   const goals = !owner.ai_coaching ? [] : data.habits.flatMap((habit) => {
     if (habit.active_from > end || (habit.archived_on && habit.archived_on <= start)) return [];
     const goal = goalOn(data.goals, habit.id, end);
