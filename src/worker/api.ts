@@ -1,8 +1,8 @@
 import { isLocalDate, localDate } from "../domain/calendar.ts";
 import { verifyInitData } from "./auth.ts";
 import {
-  archiveHabit, correctLog, InputError, isAfterDeletion, quantityMilli, readHabits, readOwner, removeLog, REOPEN_TRACKER, saveHabit,
-  trackerSnapshot, validateLog, writeSubmission,
+  AFTER_DELETION, archiveHabit, correctLog, InputError, isAfterDeletion, quantityMilli, readHabits, readOwner,
+  removeLog, REOPEN_TRACKER, saveHabit, trackerSnapshot, validateLog, writeSubmission,
 } from "./data.ts";
 import { json, jsonObject } from "./http.ts";
 import type { Env } from "./index.ts";
@@ -12,15 +12,19 @@ import { coachingConsent } from "./coaching.ts";
 import { deleteOwnerData, exportSchedulesQuery, formatOwnerExport } from "./privacy.ts";
 
 async function savedOperation(db: D1Database, ownerId: string, operationId: string, habitId: unknown,
-  quantity: unknown, date: unknown,
+  quantity: unknown, date: unknown, issuedAt: number,
 ) {
   const existing = await db.prepare(`
     SELECT json_extract(interpretation, '$[0].habitId') AS habitId,
       json_extract(interpretation, '$[0].quantityMilli') AS amount,
-      json_extract(interpretation, '$[0].date') AS date
-    FROM submissions WHERE owner_id = ? AND source = 'dashboard' AND source_key = ?
-  `).bind(ownerId, operationId).first<{ habitId: string; amount: number; date: string }>();
+      json_extract(interpretation, '$[0].date') AS date,
+      json_array_length(interpretation) = 0 AS dayChanged
+    FROM submissions WHERE owner_id = ? AND source = 'dashboard' AND source_key = ? AND ${AFTER_DELETION}
+  `).bind(ownerId, operationId, issuedAt).first<{ habitId: string; amount: number; date: string; dayChanged: number }>();
   if (!existing) return null;
+  if (existing.dayChanged) {
+    return json({ code: "day_changed", error: "The tracker date changed. Review Today before logging again." }, 409);
+  }
   if (existing.habitId !== habitId || existing.amount !== quantityMilli(quantity) ||
     (date !== undefined && existing.date !== date)) {
     return json({ error: "The earlier save completed with different details. Review it in History before adding another entry." }, 409);
@@ -125,11 +129,19 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
       throw new InputError("Provide a valid displayed day or an explicit check-in date.");
     }
     const receiptDate = expectedToday ?? date;
-    const saved = await savedOperation(env.DB, id, operationId, habitId, quantity, receiptDate);
-    if (saved) return saved;
-    if (expectedToday !== undefined && expectedToday !== today) {
-      return json({ code: "day_changed", error: "The tracker date changed. Review Today before logging again." }, 409);
+    const stale = expectedToday !== undefined && expectedToday !== today;
+    if (stale) {
+      // Reserve the operation ID so an in-flight copy cannot save after a day_changed response.
+      await env.DB.prepare(`
+        INSERT INTO submissions (id, owner_id, source, source_key, state, interpretation, created_at)
+        SELECT ?, id, 'dashboard', ?, 'complete', '[]', ? FROM owners
+        WHERE id = ? AND ${AFTER_DELETION}
+        ON CONFLICT (owner_id, source, source_key) DO NOTHING
+      `).bind(crypto.randomUUID(), operationId, now, id, issuedAt).run();
     }
+    const saved = await savedOperation(env.DB, id, operationId, habitId, quantity, receiptDate, issuedAt);
+    if (saved) return saved;
+    if (stale) return reopen();
     const habits = await readHabits(env.DB, id);
     const creditedOn = date === undefined ? today : date;
     const event = validateLog(habits, {
@@ -138,7 +150,7 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
     const accepted = await writeSubmission(env.DB, id, "dashboard", operationId, [event], now, false, issuedAt);
     if (accepted) return json({ saved: true }, 201);
     if (!await isAfterDeletion(env.DB, issuedAt)) return reopen();
-    return (await savedOperation(env.DB, id, operationId, habitId, quantity, receiptDate)) ??
+    return (await savedOperation(env.DB, id, operationId, habitId, quantity, receiptDate, issuedAt)) ??
       json({ error: "Temporarily unavailable. Retry shortly." }, 503);
   }
 
