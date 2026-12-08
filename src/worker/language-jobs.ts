@@ -1,6 +1,7 @@
 import { withDeadline } from "./ai-timeout.ts";
 import { record } from "./http.ts";
 import { sendTelegram } from "./bot-api.ts";
+import { checkInMessage } from "./check-in-feedback.ts";
 import { transcribeVoice } from "./voice.ts";
 import { AFTER_DELETION, InputError, readHabits, readOwner, requireCurrentSession, writeSubmission } from "./data.ts";
 import type { LogEvent } from "./data.ts";
@@ -213,9 +214,10 @@ export async function processLanguage(
 
   const events = JSON.parse(job.interpretation) as LogEvent[];
   try {
-    await writeSubmission(db, ownerId, "telegram", updateId, events, now, true);
-    if (await closeJob(db, job)) {
-      await notify(`Logged ${events.length} habit ${events.length === 1 ? "entry" : "entries"}. Open the Tracker to review or correct them.`);
+    const milestones = await writeSubmission(db, ownerId, "telegram", updateId, events, now, true);
+    if (milestones) {
+      const entryLabel = events.length === 1 ? "entry" : "entries";
+      await notify(checkInMessage(`Logged ${events.length} habit ${entryLabel}. Open the Tracker to review or correct them.`, milestones));
     }
   } catch (error) {
     if (!(error instanceof InputError)) throw error;

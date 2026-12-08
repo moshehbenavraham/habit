@@ -64,6 +64,10 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   await Promise.all([process("2"), process("2")]);
   assert.equal(providerCalls, 1);
   assert.equal(messages.length, 1);
+  assert.match(messages[0], /^✅ Logged 2 habit entries/);
+  assert.match(messages[0], /🏆 Walk complete for 2026-12-06/);
+  assert.match(messages[0], /🏆 Stretch complete for 2026-12-06/);
+  assert.match(messages[0], /🎉 You did it! You completed every habit scheduled for 2026-12-06/);
   assert.equal((await row("2"))?.text, null);
   const saved = await trackerData(db, ownerId);
   assert.equal(saved.logs.length, 2);
@@ -106,6 +110,23 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   assert.equal(providerCalls, beforeRecovery);
   assert.equal((await trackerData(db, ownerId)).logs.length, 4);
   assert.equal((await row("7"))?.interpretation, null);
+  assert.match(messages.at(-1)!, /^✅ Logged 1 habit entry/);
+  assert.doesNotMatch(messages.at(-1)!, /🏆|🎉/u);
+
+  // An accepted job from before atomic completion may already have a saved submission.
+  await queue("12", "Walked 1 minute");
+  const priorEvents = [{ habitId: walk, quantityMilli: 1000, timezone, date: "2026-12-07", occurredAt: now }];
+  await db.prepare(`
+    UPDATE language_jobs SET state = 'accepted', text = NULL, interpretation = ?
+    WHERE owner_id = ? AND update_id = '12'
+  `).bind(JSON.stringify(priorEvents), ownerId).run();
+  await writeSubmission(db, ownerId, "telegram", "12", priorEvents, now);
+  const beforeLegacyConfirmation = messages.length;
+  await Promise.all([process("12"), process("12")]);
+  assert.equal(messages.length, beforeLegacyConfirmation + 1);
+  assert.match(messages.at(-1)!, /^✅ Logged 1 habit entry/);
+  assert.equal((await trackerData(db, ownerId)).logs.length, 5);
+  assert.equal((await row("12"))?.state, "finished");
 
   await queue("9", "expired raw text");
   await recoverLanguage(env, now + 31 * 60_000);
@@ -247,4 +268,28 @@ test("a repeated AI candidate needs separate evidence for each check-in", async 
   const separate = await interpret(evidence + ", then another " + shorter);
   assert.equal(separate.status, "events");
   if (separate.status === "events") assert.deepEqual(separate.events.map((event) => event.quantityMilli), [20_000, 20_000]);
+});
+
+
+test("AI evidence identifies every credited habit, including habits sharing an amount", async () => {
+  const habit = { unit: "minutes", active_from: "2026-12-01", archived_on: null };
+  const habits = [{ ...habit, id: "walk", name: "Walk" }, { ...habit, id: "read", name: "Read" }];
+  const interpret = (text: string, candidates: [string, string][]) => interpretLog({
+    run: async () => ({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+      status: "events", events: candidates.map(([habitId, evidence]) =>
+        ({ habitId, evidence, quantity: 20, unit: habit.unit, date: "2026-12-07" })),
+    }) } }] }),
+  } as unknown as Ai, { text, answer: null, original_at: now, timezone }, habits, now);
+
+  const walking = "I walked twenty minutes";
+  assert.equal((await interpret(walking, [["read", walking]])).status, "clarify");
+  assert.equal((await interpret("I walked five minutes and swam twenty minutes",
+    [["walk", "swam twenty minutes"]])).status, "clarify");
+  const shared = "I walked and read for twenty minutes each";
+  const result = await interpret(shared, [["walk", shared], ["read", shared]]);
+  assert.equal(result.status, "events");
+  if (result.status === "events") {
+    assert.deepEqual(result.events.map(({ habitId, quantityMilli }) => [habitId, quantityMilli]),
+      [["walk", 20_000], ["read", 20_000]]);
+  }
 });

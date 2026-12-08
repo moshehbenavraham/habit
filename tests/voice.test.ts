@@ -58,6 +58,10 @@ test("a voice receipt records the same event as typed input and purges its audio
   assert.equal(await queueLanguage(db, ownerId, "70", null, timezone, now, now, "voice-1"), true);
   assert.equal(await queueLanguage(db, ownerId, "70", null, timezone, now, now, "voice-1"), false);
 
+  const reading = await saveHabit(db, ownerId, "2026-12-01", {
+    name: "Read", unit: "minutes", period: "day", target: 20, weekdays: 126,
+  });
+  let extraHabit: string | undefined;
   let voiceCalls = 0;
   let transcript = "Yesterday I walked twenty minutes.";
   let evidence = ["walked twenty minutes"];
@@ -73,13 +77,17 @@ test("a voice receipt records the same event as typed input and purges its audio
       const details = JSON.parse(input.messages![1].content);
       assert.equal(details.text, transcript);
       return { choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
-        status: "events", events: evidence.map((clause) => ({
-          habitId: walk, unit: "minutes", quantity, date: "2026-12-06", evidence: clause,
+        status: "events", events: evidence.map((clause, index) => ({
+          habitId: index === 1 && extraHabit ? extraHabit : walk, unit: "minutes", quantity, date: "2026-12-06", evidence: clause,
         })),
       }) } }] };
     },
   } } as unknown as Env;
-  const deliver = async () => ({ status: "sent" as const, messageId: 15 });
+  const messages: string[] = [];
+  const deliver = async (_token: string, _chat: string, text: string) => {
+    messages.push(text);
+    return { status: "sent" as const, messageId: messages.length };
+  };
   const transport: typeof fetch = async (url) => String(url).endsWith("getFile")
     ? Response.json({ ok: true, result: { file_path: "voice/sample.oga" } })
     : new Response("OggS");
@@ -89,6 +97,11 @@ test("a voice receipt records the same event as typed input and purges its audio
   await queueLanguage(db, ownerId, "71", "Yesterday I walked twenty minutes.", timezone, now, now);
   await processLanguage(env, ownerId, "71", now, deliver, readVoice);
   assert.equal(voiceCalls, 1);
+  assert.match(messages[0], /^✅ Logged 1 habit entry/);
+  assert.match(messages[0], /🏆 Walk complete for 2026-12-06/);
+  assert.match(messages[0], /🎉 You did it!/);
+  assert.match(messages[1], /^✅ Logged 1 habit entry/);
+  assert.doesNotMatch(messages[1], /🏆|🎉/u);
   const { logs } = await trackerData(db, ownerId);
   assert.equal(logs.length, 2);
   assert.ok(logs.every((log) => log.habit_id === walk && log.quantity_milli === 20_000 && log.credited_on === "2026-12-06"));
@@ -123,11 +136,26 @@ test("a voice receipt records the same event as typed input and purges its audio
   await processLanguage(env, ownerId, "74", now, deliver, readVoice);
   assert.ok((await trackerData(db, ownerId)).logs.some((log) => log.quantity_milli === 1500));
 
+  const beforeWrongHabit = (await trackerData(db, ownerId)).logs.length;
+  transcript = "Yesterday I walked twenty minutes.";
+  evidence = ["walked twenty minutes", "walked twenty minutes"];
+  quantity = 20;
+  extraHabit = reading;
+  await queueLanguage(db, ownerId, "77", transcript, timezone, now, now);
+  await queueLanguage(db, ownerId, "78", null, timezone, now, now, "voice-6");
+  await processLanguage(env, ownerId, "77", now, deliver, readVoice);
+  await processLanguage(env, ownerId, "78", now, deliver, readVoice);
+  const { results: unsupported } = await db.prepare(
+    "SELECT state FROM language_jobs WHERE owner_id = ? AND update_id IN ('77', '78')",
+  ).bind(ownerId).all();
+  assert.deepEqual(unsupported, [{ state: "clarify" }, { state: "clarify" }]);
+  assert.equal((await trackerData(db, ownerId)).logs.length, beforeWrongHabit);
+
   await queueLanguage(db, ownerId, "72", null, timezone, now, now, "voice-2");
   await languageConsent(db, ownerId, true, false);
   assert.equal((await readOwner(db, ownerId))?.ai_logging, 1);
   await processLanguage(env, ownerId, "72", now, deliver, readVoice);
-  assert.equal(voiceCalls, 4);
+  assert.equal(voiceCalls, 5);
 });
 
 test("Telegram voice intake rejects oversized audio and queues an owner note only after both opt-ins", async (t) => {

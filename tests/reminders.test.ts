@@ -81,7 +81,7 @@ test("early and concurrent ticks deliver once and reread a completed habit after
   await Promise.all([fx.tick(due), fx.tick(due)]);
   await fx.tick(due + minute);
   assert.equal(fx.deliveries.length, 1);
-  assert.match(fx.deliveries[0], /Walk/);
+  assert.match(fx.deliveries[0], /^🔔 Reminder · Walk/);
   assert.deepEqual(await fx.status(first), { state: "sent", telegram_message_id: 123, attempt_at: due });
   await fx.tick(due + minute);
   assert.equal((await fx.status(second))?.state, "suppressed");
@@ -160,7 +160,7 @@ test("preferences reschedule local time atomically and the weekly recap has a st
   assert.equal(await fx.status(schedule), null);
   assert.equal((await fx.schedule(schedule)).next_due_at, after.next_due_at);
   await fx.tick(after.ready_at);
-  assert.match(fx.deliveries[0], /Week of 2026-11-30/);
+  assert.match(fx.deliveries[0], /^📊 Weekly summary\nWeek of 2026-11-30/);
   assert.equal((await fx.status(schedule))?.state, "sent");
 });
 
@@ -198,6 +198,37 @@ test("a claimed weekly-target habit uses the current week start when sending", a
   assert.equal(fx.deliveries.length, 0);
   assert.equal((await fx.status(id))?.state, "suppressed");
   assert.equal((await fx.schedule(id)).revision, 1);
+});
+
+test("changing the week start preserves an overdue recap and never reopens its delivery", async (t) => {
+  const fx = await setup(t);
+  const id = await saveSchedule(fx.db, await fx.owner(), due - minute, {
+    kind: "weekly", minute: 21 * 60, weekdays: 2,
+  });
+  const mondayOwner = await fx.owner();
+  await saveClockPreferences(fx.db, ownerId, timezone, 0, due + 1);
+  await claimReminders(fx.db, mondayOwner, due + 1);
+  assert.equal(await fx.status(id), null);
+  assert.equal((await fx.schedule(id)).next_due_at, due);
+  fx.result({ status: "uncertain" });
+  await fx.tick(due + 1);
+  assert.match(fx.deliveries[0], /Week of 2026-11-29/);
+  assert.equal((await fx.status(id))?.state, "uncertain");
+
+  await saveClockPreferences(fx.db, ownerId, timezone, 1, due + minute);
+  await fx.tick(due + minute);
+  assert.equal(fx.deliveries.length, 1);
+  assert.equal((await fx.status(id))?.state, "uncertain");
+  assert.equal((await fx.schedule(id)).next_due_on, "2026-12-14");
+
+  fx.result({ status: "sent", messageId: 456 });
+  const next = (await fx.schedule(id)).next_due_at;
+  await fx.tick(next);
+  assert.equal((await fx.status(id))?.telegram_message_id, 456);
+  await saveClockPreferences(fx.db, ownerId, timezone, 0, next + 1);
+  await fx.tick(next + 1);
+  assert.equal(fx.deliveries.length, 2);
+  assert.equal((await fx.status(id))?.state, "sent");
 });
 
 test("a weekly recap uses its claimed week even when delivered by an older tick", async (t) => {
@@ -368,7 +399,9 @@ test("weekly retry backoff starts after coaching and Telegram finish", async (t)
     return { choices: [{ finish_reason: "stop", message: { content: '{"coaching":"Keep walking."}' } }] };
   } } } as unknown as Env;
   try {
-    await runReminders(env, due, async () => {
+    await runReminders(env, due, async (_token, _chat, text) => {
+      assert.match(text, /^📊 Weekly summary/);
+      assert.match(text, /💡 Coaching\nKeep walking\./);
       elapsed += 2000;
       return { status: "limited", retryAfter: 30 };
     });

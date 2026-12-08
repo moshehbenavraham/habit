@@ -155,8 +155,8 @@ paths:
                   format: date
                   description: Date displayed by Today. A new check-in returns 409 with code day_changed when the owner's current day differs. Use a fresh operation ID after refreshing Today.
       responses:
-        '200': { $ref: '#/components/responses/Saved', description: Matching check-in already saved }
-        '201': { $ref: '#/components/responses/Saved', description: New check-in saved }
+        '200': { $ref: '#/components/responses/CheckInSaved', description: Matching check-in already saved }
+        '201': { $ref: '#/components/responses/CheckInSaved', description: New check-in saved }
         '400': { $ref: '#/components/responses/Invalid' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -385,6 +385,18 @@ components:
             required: [saved]
             properties:
               saved: { type: boolean, const: true }
+    CheckInSaved:
+      description: Check-in saved or confirmed on retry
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [saved, message]
+            properties:
+              saved: { type: boolean, const: true }
+              message:
+                type: string
+                description: Confirmation and any milestones newly reached by this save. A retry returns the confirmation.
     Identifier:
       description: Identifier of the saved resource
       content:

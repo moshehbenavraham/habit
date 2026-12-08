@@ -43,6 +43,15 @@ export interface TrackerData {
   logs: HabitLog[];
 }
 
+export type ProgressData = Omit<TrackerData, "logs"> & {
+  logs: Pick<HabitLog, "habit_id" | "credited_on" | "quantity_milli">[];
+};
+
+export interface CheckInSaved {
+  saved: true;
+  message: string;
+}
+
 export type HabitProgress = {
   habit: Habit;
   goal: Goal;
@@ -62,7 +71,7 @@ export function goalOn(goals: Goal[], habitId: string, date: string): Goal | und
   }, undefined);
 }
 
-export function progressOn(data: TrackerData, date: string, startsOn: number): HabitProgress[] {
+export function progressOn(data: ProgressData, date: string, startsOn: number): HabitProgress[] {
   const totals = new Map<string, number>();
   const weekly = new Map<string, number>();
   const start = weekStart(date, startsOn);
