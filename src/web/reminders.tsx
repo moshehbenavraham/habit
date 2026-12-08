@@ -59,19 +59,19 @@ function ScheduleForm({ data, schedule, close, mutate }: {
 }
 
 export function Reminders({ data, mutate }: { data: Dashboard; mutate: Mutate }) {
-  const [editor, setEditor] = useState<Schedule | "new" | null>(null);
+  const [editor, setEditor] = useState<{ schedule?: Schedule } | null>(null);
   const timezone = data.preferences.timezone;
   if (!timezone) return null;
   const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: timezone });
 
   return <section aria-labelledby="reminder-heading">
     <div className="row heading divider"><h2 id="reminder-heading">Reminders</h2>
-      <button type="button" className="outline" onClick={() => setEditor("new")}>+ Schedule</button>
+      <button type="button" className="outline" onClick={() => setEditor((current) => current && !current.schedule ? current : {})}>+ Schedule</button>
     </div>
     {data.deliveryPaused && <p className="muted">Delivery is paused by the operator.</p>}
     {!data.deliveryEnabled && <p className="muted">Send /start to the bot to re-enable delivery.</p>}
-    {editor && <ScheduleForm key={editor === "new" ? "new" : editor.id} data={data}
-      schedule={editor === "new" ? undefined : editor} close={() => setEditor(null)} mutate={mutate} />}
+    {editor && <ScheduleForm key={editor.schedule?.id ?? "new"} data={data} schedule={editor.schedule}
+      close={() => setEditor((current) => current === editor ? null : current)} mutate={mutate} />}
     {data.schedules.length === 0 && !editor && <p className="card">Schedule a habit reminder or a weekly recap.</p>}
     {data.schedules.map((schedule) => <section className="card" key={schedule.id}>
       <div className="row"><h3><strong>{schedule.kind === "weekly"
@@ -87,10 +87,11 @@ export function Reminders({ data, mutate }: { data: Dashboard; mutate: Mutate })
         const action = form.get("action");
         if (action === "cancel" && !window.confirm("Cancel this schedule?")) return;
         await mutate(`schedules/${schedule.id}`, "PATCH", { action, revision: schedule.revision });
-        setEditor(null);
+        setEditor((current) => current?.schedule?.id === schedule.id ? null : current);
       }}>
         <div className="actions">
-          <button type="button" className="text-action" onClick={() => setEditor(schedule)}>Edit</button>
+          <button type="button" className="text-action"
+            onClick={() => setEditor((current) => current?.schedule?.id === schedule.id ? current : { schedule })}>Edit</button>
           {schedule.enabled === 1 && <button type="submit" name="action" value="snooze">Snooze 15 min</button>}
           <button type="submit" name="action" value={schedule.enabled ? "pause" : "resume"}>{schedule.enabled ? "Pause" : "Resume"}</button>
           <button type="submit" name="action" value="cancel">Cancel schedule</button>

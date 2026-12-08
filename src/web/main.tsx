@@ -138,17 +138,16 @@ function HabitForm({ habit, goal, close, mutate }: {
 }
 
 function Habits({ data, today, mutate }: { data: Dashboard; today: string; mutate: Mutate }) {
-  const [editor, setEditor] = useState<Habit | "new" | null>(null);
+  const [editor, setEditor] = useState<{ habit?: Habit } | null>(null);
   const active = data.habits.filter((habit) => !habit.archived_on);
   return <>
     <div className="row page-heading">
       <h1>Habits</h1>
-      <button className="outline" onClick={() => setEditor("new")}>+ New habit</button>
+      <button className="outline" onClick={() => setEditor((current) => current && !current.habit ? current : {})}>+ New habit</button>
     </div>
-    {editor && <HabitForm key={editor === "new" ? "new" : editor.id}
-      habit={editor === "new" ? undefined : editor}
-      goal={editor === "new" ? undefined : goalOn(data.goals, editor.id, today)}
-      close={() => setEditor(null)} mutate={mutate} />}
+    {editor && <HabitForm key={editor.habit?.id ?? "new"} habit={editor.habit}
+      goal={editor.habit && goalOn(data.goals, editor.habit.id, today)}
+      close={() => setEditor((current) => current === editor ? null : current)} mutate={mutate} />}
     {!active.length && !editor && <p className="card">Add a habit to set a goal and start logging.</p>}
     {active.map((habit) => {
       const goal = goalOn(data.goals, habit.id, today);
@@ -161,10 +160,11 @@ function Habits({ data, today, mutate }: { data: Dashboard; today: string; mutat
         <ActionForm className="divider" action={async () => {
           if (window.confirm(`Archive ${habit.name}? Its history will remain available.`)) {
             await mutate(`habits/${habit.id}`, "DELETE");
-            setEditor(null);
+            setEditor((current) => current?.habit?.id === habit.id ? null : current);
           }
         }}>
-          <div className="actions"><button type="button" className="text-action" onClick={() => setEditor(habit)}>Edit</button>
+          <div className="actions"><button type="button" className="text-action"
+            onClick={() => setEditor((current) => current?.habit?.id === habit.id ? current : { habit })}>Edit</button>
             <button type="submit">Archive</button></div>
         </ActionForm>
       </section>;
@@ -200,7 +200,7 @@ function LogForm({ log, habits, today, selectedDate, mutate, close }: {
 
 function History({ data, today, mutate }: { data: Dashboard; today: string; mutate: Mutate }) {
   const [selected, setSelected] = useState(today);
-  const [editor, setEditor] = useState<HabitLog | "new" | null>(null);
+  const [editor, setEditor] = useState<{ log?: HabitLog } | null>(null);
   const startsOn = data.preferences.weekStartsOn;
   const start = weekStart(selected, startsOn);
   const end = addDays(start, 6);
@@ -212,12 +212,13 @@ function History({ data, today, mutate }: { data: Dashboard; today: string; muta
   const habits = new Map(data.habits.map((habit) => [habit.id, habit]));
   return <>
     <div className="row page-heading"><h1>History</h1>
-      {data.habits.length > 0 && <button className="outline" onClick={() => setEditor("new")}>+ Add entry</button>}
+      {data.habits.length > 0 && <button className="outline" onClick={() => setEditor((current) => current && !current.log ? current : {})}>+ Add entry</button>}
     </div>
     <label className="week-picker">Week of<input aria-label="Week of" type="date" max={today}
       value={selected} onChange={(event) => { if (event.target.value) setSelected(event.target.value); }} /></label>
-    {editor && <LogForm key={editor === "new" ? "new" : editor.id} log={editor === "new" ? undefined : editor}
-      habits={data.habits} today={today} selectedDate={selected} mutate={mutate} close={() => setEditor(null)} />}
+    {editor && <LogForm key={editor.log?.id ?? "new"} log={editor.log}
+      habits={data.habits} today={today} selectedDate={selected} mutate={mutate}
+      close={() => setEditor((current) => current === editor ? null : current)} />}
     <section className="card history-chart">
       <div className="chart">
         {report.map((day) => <div key={day.date} className="chart-day">
@@ -257,11 +258,11 @@ function History({ data, today, mutate }: { data: Dashboard; today: string; muta
         <ActionForm action={async () => {
           if (window.confirm("Delete this entry?")) {
             await mutate(`logs/${log.id}`, "DELETE");
-            if (editor !== "new" && editor?.id === log.id) setEditor(null);
+            setEditor((current) => current?.log?.id === log.id ? null : current);
           }
         }}>
-          <div className="actions"><button type="button" className="text-action" disabled={editor === "new"}
-            onClick={() => setEditor(log)}>Edit</button>
+          <div className="actions"><button type="button" className="text-action" disabled={!!editor && !editor.log}
+            onClick={() => setEditor((current) => current?.log?.id === log.id ? current : { log })}>Edit</button>
             <button type="submit">Delete</button></div>
         </ActionForm>
       </div>)}
