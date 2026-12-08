@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { CheckInSaved } from "../src/domain/habits.ts";
 import worker from "../src/worker/index.ts";
 import { dashboardApi } from "../src/worker/api.ts";
 import { archiveHabit, saveHabit, startOwner } from "../src/worker/data.ts";
@@ -140,7 +141,7 @@ test("overlapping check-ins celebrate a weekly goal and the last scheduled habit
       body: JSON.stringify({ operationId: crypto.randomUUID(), habitId: walk, quantity: 1, expectedToday: monday }),
     }), env, "/api/logs", now);
     assert.equal(response.status, 201);
-    return (await response.json() as { message: string }).message;
+    return (await response.json() as CheckInSaved).message;
   };
 
   const offDay = await bot("/log 10 Read @2026-12-06", 1);
@@ -156,6 +157,45 @@ test("overlapping check-ins celebrate a weekly goal and the last scheduled habit
   assert.equal(feedback.filter((message) => /🏆 Walk reached its weekly goal for the week of 2026-12-06/.test(message)).length, 1);
   assert.equal(feedback.filter((message) => /🎉 You did it! You completed every habit scheduled for 2026-12-07/.test(message)).length, 1);
   assert.doesNotMatch(await bot("/log 1 Walk", 5), /🏆|🎉/u);
+});
+
+test("backdated check-ins compare the whole weekly goal without repeating a trophy", async (t) => {
+  const db = await testDatabase(t);
+  const now = Date.parse("2026-12-11T12:00:00Z");
+  const env = {
+    ...shell, DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_WEBHOOK_SECRET: webhookSecret, TELEGRAM_BOT_TOKEN: token,
+  };
+  await startOwner(db, ownerId, ownerId);
+  await saveClockPreferences(db, ownerId, "Asia/Jerusalem", 1, now);
+  const goal = { unit: "minutes", period: "week", target: 10, weekdays: 127 };
+  const walk = await saveHabit(db, ownerId, "2026-12-07", { ...goal, name: "Walk" });
+  const read = await saveHabit(db, ownerId, "2026-12-07", { ...goal, name: "Read" });
+  const web = async (habitId: string, quantity: number, date: string) => {
+    const response = await dashboardApi(new Request("https://habit.test/api/logs", {
+      method: "POST",
+      headers: { "X-Telegram-Init-Data": signInitData(now) },
+      body: JSON.stringify({ operationId: crypto.randomUUID(), habitId, quantity, date }),
+    }), env, "/api/logs", now);
+    assert.equal(response.status, 201);
+    return (await response.json() as CheckInSaved).message;
+  };
+  const bot = async (quantity: number, date: string, id: number) => {
+    const response = await telegramWebhook(new Request("https://habit.test/telegram/webhook", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": webhookSecret },
+      body: JSON.stringify(telegramUpdate(`/log ${quantity} Read @${date}`, id, now)),
+    }), env, now);
+    return (await response.json() as { text: string }).text;
+  };
+  assert.doesNotMatch(await web(walk, 6, "2026-12-09"), /🏆/u);
+  assert.match(await web(walk, 4, "2026-12-07"), /🏆 Walk reached its weekly goal/u);
+  assert.doesNotMatch(await web(walk, 6, "2026-12-07"), /🏆/u);
+  assert.match(await web(read, 10, "2026-12-09"), /🏆 Read reached its weekly goal/u);
+  assert.doesNotMatch(await bot(10, "2026-12-07", 123), /🏆/u);
+  const swim = await saveHabit(db, ownerId, "2026-12-07", { ...goal, name: "Swim" });
+  await saveHabit(db, ownerId, "2026-12-09", { ...goal, name: "Swim", target: 8 }, swim);
+  const revised = await web(swim, 10, "2026-12-07");
+  assert.equal(revised.match(/🏆 Swim reached its weekly goal/gu)?.length, 1);
 });
 
 test("quick check-ins use the owner's current day and retries retain their original receipt", async (t) => {

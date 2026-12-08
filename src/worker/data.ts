@@ -1,6 +1,6 @@
-import { addDays, isLocalDate, isTimezone } from "../domain/calendar.ts";
+import { addDays, isLocalDate, isTimezone, localDate } from "../domain/calendar.ts";
 import { activeOn } from "../domain/habits.ts";
-import type { Goal, Habit, HabitLog, Owner, TrackerData } from "../domain/habits.ts";
+import type { Goal, Habit, HabitLog, Owner, ProgressData, TrackerData } from "../domain/habits.ts";
 import { checkInMilestones } from "./check-in-feedback.ts";
 
 const MAX_QUANTITY = 1_000_000;
@@ -91,20 +91,19 @@ function habitQuery(db: D1Database, ownerId: string) {
     .bind(ownerId);
 }
 
-function trackerQueries(
-  db: D1Database, ownerId: string, window: { from?: string; through?: string } | { days: string[] } = {},
-) {
-  const [dateFilter, ...dates] = "days" in window
-    ? ["credited_on IN (SELECT value FROM json_each(?))", JSON.stringify(window.days)]
-    : ["credited_on BETWEEN ? AND ?", window.from ?? "0000-01-01", window.through ?? "9999-12-31"];
+function goalQuery(db: D1Database, ownerId: string) {
+  return db.prepare("SELECT habit_id, effective_from, period, target_milli, weekdays FROM habit_goals WHERE owner_id = ?")
+    .bind(ownerId);
+}
+
+function trackerQueries(db: D1Database, ownerId: string, from = "0000-01-01", through = "9999-12-31") {
   return [
     habitQuery(db, ownerId),
-    db.prepare("SELECT habit_id, effective_from, period, target_milli, weekdays FROM habit_goals WHERE owner_id = ?").bind(ownerId),
+    goalQuery(db, ownerId),
     db.prepare(`
       SELECT id, habit_id, quantity_milli, credited_on, timezone, occurred_at
-      FROM habit_logs WHERE owner_id = ? AND ${dateFilter}
-      ORDER BY credited_on DESC, occurred_at DESC, id
-    `).bind(ownerId, ...dates),
+      FROM habit_logs WHERE owner_id = ? AND credited_on BETWEEN ? AND ? ORDER BY credited_on DESC, occurred_at DESC, id
+    `).bind(ownerId, from, through),
   ];
 }
 
@@ -113,7 +112,7 @@ function trackerResults([habits, goals, logs]: D1Result[]): TrackerData {
 }
 
 export async function trackerData(db: D1Database, ownerId: string, from?: string, through?: string) {
-  return trackerResults(await db.batch(trackerQueries(db, ownerId, { from, through })));
+  return trackerResults(await db.batch(trackerQueries(db, ownerId, from, through)));
 }
 
 export async function trackerSnapshot(
@@ -270,13 +269,30 @@ export async function writeSubmission(
   }
 
   const dates = [...new Set(events.map((event) => event.date))].sort();
-  // Any owner week start falls within the seven days ending on the credited date.
-  const days = [...new Set(dates.flatMap((date) => Array.from({ length: 7 }, (_, offset) => addDays(date, -offset))))];
+  // Cover the whole week on either side of each credited date for the owner's transaction-time week start.
+  const days = [...new Set(dates.flatMap((date) => Array.from({ length: 13 }, (_, offset) => addDays(date, offset - 6))))];
   // Finish AI receipts and read the progress snapshot in the same transaction as the new logs.
-  const results = await db.batch([...writes, ...trackerQueries(db, ownerId, { days })]);
+  const results = await db.batch([
+    ...writes,
+    habitQuery(db, ownerId),
+    goalQuery(db, ownerId),
+    db.prepare(`
+      SELECT habit_id, credited_on, sum(quantity_milli) AS quantity_milli
+      FROM habit_logs WHERE owner_id = ? AND credited_on IN (SELECT value FROM json_each(?))
+        AND submission_id <> ? AND EXISTS (SELECT 1 FROM submissions WHERE owner_id = ? AND id = ?)
+      GROUP BY habit_id, credited_on
+    `).bind(ownerId, JSON.stringify(days), id, ownerId, id),
+  ]);
   if (results[0].meta.changes === 1) {
     const { week_starts_on } = results[0].results[0] as Pick<Owner, "week_starts_on">;
-    return checkInMilestones(trackerResults(results.slice(writes.length)), id, dates, week_starts_on);
+    const [habits, goals, logs] = results.slice(writes.length);
+    const previous: ProgressData = {
+      habits: habits.results as Habit[], goals: goals.results as Goal[], logs: logs.results as ProgressData["logs"],
+    };
+    const added = events.map(({ habitId, date, quantityMilli }) => ({
+      habit_id: habitId, credited_on: date, quantity_milli: quantityMilli,
+    }));
+    return checkInMilestones(previous, added, dates, week_starts_on, localDate(now, events[0].timezone));
   }
   // A job saved before this change may still be waiting for its confirmation.
   if (requiresConsent && results[writes.length - 1].meta.changes === 1) return [];
