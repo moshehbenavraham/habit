@@ -1,4 +1,4 @@
-import { localDate } from "../domain/calendar.ts";
+import { isLocalDate, localDate } from "../domain/calendar.ts";
 import { verifyInitData } from "./auth.ts";
 import {
   archiveHabit, correctLog, InputError, isAfterDeletion, quantityMilli, readHabits, readOwner, removeLog, REOPEN_TRACKER, saveHabit,
@@ -112,12 +112,19 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
   }
 
   if (method === "POST" && path === "/api/logs") {
-    const { operationId, habitId, quantity, date } = await jsonObject(request);
+    const { operationId, habitId, quantity, date, expectedToday } = await jsonObject(request);
     if (typeof operationId !== "string" || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(operationId)) {
       throw new InputError("A valid operation ID is required.");
     }
-    const saved = await savedOperation(env.DB, id, operationId, habitId, quantity, date);
+    if (expectedToday !== undefined && (date !== undefined || !isLocalDate(expectedToday))) {
+      throw new InputError("Provide a valid displayed day or an explicit check-in date.");
+    }
+    const receiptDate = expectedToday ?? date;
+    const saved = await savedOperation(env.DB, id, operationId, habitId, quantity, receiptDate);
     if (saved) return saved;
+    if (expectedToday !== undefined && expectedToday !== today) {
+      return json({ code: "day_changed", error: "The tracker date changed. Review Today before logging again." }, 409);
+    }
     const habits = await readHabits(env.DB, id);
     const creditedOn = date === undefined ? today : date;
     const event = validateLog(habits, {
@@ -126,7 +133,7 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
     const accepted = await writeSubmission(env.DB, id, "dashboard", operationId, [event], now, false, issuedAt);
     if (accepted) return json({ saved: true }, 201);
     if (!await isAfterDeletion(env.DB, issuedAt)) return reopen();
-    return (await savedOperation(env.DB, id, operationId, habitId, quantity, date)) ??
+    return (await savedOperation(env.DB, id, operationId, habitId, quantity, receiptDate)) ??
       json({ error: "Temporarily unavailable. Retry shortly." }, 503);
   }
 
