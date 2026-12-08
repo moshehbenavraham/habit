@@ -1,5 +1,6 @@
 import { isLocalDate, localDate } from "../domain/calendar.ts";
 import type { CheckInSaved } from "../domain/habits.ts";
+import { MAX_REMINDER_NOTES_LENGTH } from "../domain/scheduling.ts";
 import { verifyInitData } from "./auth.ts";
 import { checkInMessage } from "./check-in-feedback.ts";
 import {
@@ -12,6 +13,9 @@ import { languageConsent } from "./language-jobs.ts";
 import { controlSchedule, saveClockPreferences, saveSchedule, visibleSchedulesQuery } from "./schedules.ts";
 import { coachingConsent } from "./coaching.ts";
 import { deleteOwnerData, exportSchedulesQuery, formatOwnerExport } from "./privacy.ts";
+
+// A JSON-escaped supplementary code point can take 12 characters, plus the schedule fields.
+const MAX_SCHEDULE_BODY_LENGTH = MAX_REMINDER_NOTES_LENGTH * 12 + 1024;
 
 async function savedOperation(db: D1Database, ownerId: string, operationId: string, habitId: unknown,
   quantity: unknown, date: unknown, issuedAt: number,
@@ -103,7 +107,8 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
 
   const scheduleMatch = /^\/api\/schedules\/([0-9a-f-]{36})$/.exec(path);
   if ((method === "POST" && path === "/api/schedules") || (method === "PUT" && scheduleMatch)) {
-    const savedId = await saveSchedule(env.DB, owner, now, await jsonObject(request), scheduleMatch?.[1], issuedAt);
+    const body = await jsonObject(request, MAX_SCHEDULE_BODY_LENGTH);
+    const savedId = await saveSchedule(env.DB, owner, now, body, scheduleMatch?.[1], issuedAt);
     return json({ id: savedId }, scheduleMatch ? 200 : 201);
   }
   if (method === "PATCH" && scheduleMatch) {

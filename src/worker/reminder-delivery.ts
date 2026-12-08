@@ -4,7 +4,7 @@ import { goalOn, weekReport } from "../domain/habits.ts";
 import { coachingFor } from "./coaching.ts";
 import { nextOccurrence } from "../domain/scheduling.ts";
 import type { Schedule } from "../domain/scheduling.ts";
-import { sendTelegram } from "./bot-api.ts";
+import { sendTelegramReminder } from "./bot-api.ts";
 import type { DeliveryResult } from "./bot-api.ts";
 import { trackerData } from "./data.ts";
 import type { Env } from "./index.ts";
@@ -14,6 +14,8 @@ const MINUTE = 60_000;
 const HABIT_WINDOW = 15 * MINUTE;
 const RECAP_WINDOW = 60 * MINUTE;
 const MAX_DUE_PER_TICK = 1;
+
+type DueSchedule = Omit<Schedule, "notes">;
 
 interface Attempt {
   schedule_id: string;
@@ -25,17 +27,18 @@ interface Attempt {
   state: "claimed" | "retry" | "sending";
   kind: "weekly" | "habit" | null;
   habit_id: string | null;
+  notes: string | null;
 }
 
 export async function claimReminders(
-  db: D1Database, owner: Owner, now: number, ready?: Schedule | null, capacity = MAX_DUE_PER_TICK,
+  db: D1Database, owner: Owner, now: number, ready?: DueSchedule | null, capacity = MAX_DUE_PER_TICK,
 ) {
   const schedules = ready === undefined ? (await db.prepare(`
     SELECT id, kind, habit_id, minute, weekdays, timezone, revision, enabled,
       next_due_at, next_due_on, ready_at, snoozed_until
     FROM schedules WHERE owner_id = ? AND enabled = 1 AND canceled = 0 AND ready_at <= ?
     ORDER BY ready_at LIMIT ?
-  `).bind(owner.id, now, capacity).all<Schedule>()).results : ready ? [ready] : [];
+  `).bind(owner.id, now, capacity).all<DueSchedule>()).results : ready ? [ready] : [];
 
   for (const schedule of schedules) {
     const { id, kind, next_due_at: dueAt, revision } = schedule;
@@ -160,7 +163,7 @@ function finishAttempt(
 }
 
 export async function sendAttempt(
-  env: Env, owner: Owner, attempt: Attempt, now: number, deliver: typeof sendTelegram, started = Date.now(),
+  env: Env, owner: Owner, attempt: Attempt, now: number, deliver: typeof sendTelegramReminder, started = Date.now(),
 ) {
   const db = env.DB;
   if (attempt.state === "sending") {
@@ -198,6 +201,7 @@ export async function sendAttempt(
     return;
   }
   const claimed = { ...attempt, state: "sending" as const, ready_at: now + MINUTE };
+  if (attempt.notes) text += `\n\n${attempt.notes}`;
 
   let receipt: DeliveryResult;
   try {
@@ -221,11 +225,11 @@ export async function sendAttempt(
 }
 
 export async function deliverReminders(
-  env: Env, owner: Owner, now: number, deliver = sendTelegram, capacity = MAX_DUE_PER_TICK, started = Date.now(),
+  env: Env, owner: Owner, now: number, deliver = sendTelegramReminder, capacity = MAX_DUE_PER_TICK, started = Date.now(),
 ) {
   const { results } = await env.DB.prepare(`
     SELECT d.schedule_id, d.occurrence_key, d.schedule_revision, d.due_on, d.deadline, d.ready_at, d.state,
-      s.kind, s.habit_id
+      s.kind, s.habit_id, s.notes
     FROM reminder_deliveries d
     LEFT JOIN schedules s ON s.owner_id = d.owner_id AND s.id = d.schedule_id
       AND s.revision = d.schedule_revision AND s.enabled = 1 AND s.canceled = 0
@@ -235,7 +239,7 @@ export async function deliverReminders(
   for (const attempt of results) await sendAttempt(env, owner, attempt, now, deliver, started);
 }
 
-export async function runReminders(env: Env, now: number, deliver = sendTelegram) {
+export async function runReminders(env: Env, now: number, deliver = sendTelegramReminder) {
   const started = Date.now();
   if (!env.TELEGRAM_OWNER_ID || env.REMINDER_DELIVERY_PAUSED === "true") return false;
   const owner = await env.DB.prepare(`
@@ -260,7 +264,7 @@ export async function runReminders(env: Env, now: number, deliver = sendTelegram
     .first<Owner & { due_schedule: string | null; legacy_capacity: 0 | 1 }>();
   if (!owner) return false;
   const capacity = owner.legacy_capacity ? 2 : MAX_DUE_PER_TICK;
-  const ready = !owner.due_schedule ? null : owner.legacy_capacity ? undefined : JSON.parse(owner.due_schedule) as Schedule;
+  const ready = !owner.due_schedule ? null : owner.legacy_capacity ? undefined : JSON.parse(owner.due_schedule) as DueSchedule;
   await claimReminders(env.DB, owner, now, ready, capacity);
   await deliverReminders(env, owner, now, deliver, capacity, started);
   return true;

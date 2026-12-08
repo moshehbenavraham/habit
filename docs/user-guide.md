@@ -19,6 +19,8 @@
 
 In **Settings → Reminders**, choose **Schedule**. A **Habit reminder** uses a local time, one or more reminder days, and an active habit. Choose reminder days that overlap the habit's scheduled days. The tracker checks the goal before sending and skips completed goals. A **Weekly recap** uses one day and summarizes the preceding complete week.
 
+Use **Notes or links** to add up to 16,384 characters to a schedule's Telegram message. For a daily meditation reminder, paste the video URL into that schedule's notes. Use **Edit** to change or clear the notes. Long notes use Telegram's Rich Message format, which requires a current Telegram client.
+
 **Snooze 15 min** adds 15 minutes to the next or pending send time. **Pause** keeps the schedule for later, **Resume** picks the next occurrence, and **Cancel schedule** removes it from Settings. The tracker allows up to 12 schedules, including paused schedules. Habit reminders can arrive up to 15 minutes after their effective due time and weekly recaps up to an hour after theirs.
 
 If the clock skips a scheduled minute during a daylight-saving change, the tracker uses the first valid minute. If the minute repeats, it uses the first occurrence. If Telegram blocked delivery, unblock the bot and send `/start` again. If Settings says delivery is paused by the operator, contact the person who runs the tracker.

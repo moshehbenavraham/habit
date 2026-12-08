@@ -5,12 +5,26 @@ export type DeliveryResult =
   | { status: "limited"; retryAfter: number }
   | { status: "blocked" | "failed" | "uncertain" };
 
-export async function sendTelegram(token: string, chatId: string, text: string): Promise<DeliveryResult> {
+export function sendTelegram(token: string, chatId: string, text: string): Promise<DeliveryResult> {
+  return sendTelegramRequest(token, chatId, "sendMessage", { text });
+}
+
+export function sendTelegramReminder(token: string, chatId: string, text: string): Promise<DeliveryResult> {
+  // Telegram supports 4,096 characters in a standard message and 32,768 in a rich message.
+  if (text.length <= 4096 || [...text].length <= 4096) return sendTelegram(token, chatId, text);
+  return sendTelegramRequest(token, chatId, "sendRichMessage", {
+    rich_message: { blocks: [{ type: "paragraph", text }] },
+  });
+}
+
+async function sendTelegramRequest(
+  token: string, chatId: string, method: "sendMessage" | "sendRichMessage", content: Record<string, unknown>,
+): Promise<DeliveryResult> {
   try {
-    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text }),
+      body: JSON.stringify({ chat_id: chatId, ...content }),
       signal: AbortSignal.timeout(8000),
     });
     const data = record(await response.json());

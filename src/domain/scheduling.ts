@@ -1,5 +1,7 @@
 import { addDays, localDate, weekday } from "./calendar.ts";
 
+export const MAX_REMINDER_NOTES_LENGTH = 16_384;
+
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 const offsets = new Map<string, Intl.DateTimeFormat>();
@@ -14,6 +16,7 @@ export interface Schedule extends ScheduleRule {
   id: string;
   habit_id: string | null;
   kind: "habit" | "weekly";
+  notes: string;
   enabled: 0 | 1;
   revision: number;
   next_due_at: number;

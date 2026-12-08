@@ -8,7 +8,7 @@ export const ownerId = "4503599627370001";
 export const token = "123456:synthetic-local-only";
 export const webhookSecret = "local_webhook_secret";
 
-export async function testDatabase(t: TestContext, afterOwnerMigration?: (db: D1Database) => Promise<void>) {
+export async function testDatabase(t: TestContext, afterMigration?: (db: D1Database, filename: string) => Promise<void>) {
   const runtime = new Miniflare({
     workers: [{ config: {
       name: "habit-tests",
@@ -26,7 +26,7 @@ export async function testDatabase(t: TestContext, afterOwnerMigration?: (db: D1
   for (const filename of (await readdir(folder)).filter((name) => name.endsWith(".sql")).sort()) {
     const sql = await readFile(new URL(filename, folder), "utf8");
     await db.batch(sql.split(";").filter((statement) => statement.trim()).map((statement) => db.prepare(statement)));
-    if (filename === "0001_owner.sql") await afterOwnerMigration?.(db);
+    await afterMigration?.(db, filename);
   }
   return db;
 }
