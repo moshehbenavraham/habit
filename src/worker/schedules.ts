@@ -140,7 +140,8 @@ export async function saveClockPreferences(
   const owner = await readOwner(db, ownerId);
   if (!owner) throw new InputError("Start the bot to set preferences.");
   const weekStart = telegramUpdate === undefined ? startsOn : owner.week_starts_on;
-  const changed = owner.timezone !== timezone || owner.week_starts_on !== weekStart;
+  const timezoneChanged = owner.timezone !== timezone;
+  const changed = timezoneChanged || owner.week_starts_on !== weekStart;
   if (!changed && telegramUpdate === undefined) {
     await requireCurrentSession(db, issuedAt);
     return true;
@@ -149,7 +150,9 @@ export async function saveClockPreferences(
   const sourceKey = telegramUpdate ? `timezone:${telegramUpdate.id}` : null;
   const receiptId = sourceKey ? crypto.randomUUID() : null;
   const schedules = changed ? await readSchedules(db, ownerId) : [];
-  const upcoming = schedules.map((schedule) => {
+  // Only recap occurrence keys depend on the first day of the week.
+  const affected = timezoneChanged ? schedules : schedules.filter((schedule) => schedule.kind === "weekly");
+  const upcoming = affected.map((schedule) => {
     const next = nextOccurrence({ ...schedule, timezone }, now);
     return { id: schedule.id, at: next.at, date: next.date };
   });
