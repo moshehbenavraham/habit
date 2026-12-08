@@ -17,7 +17,7 @@ type Interpretation = { status: "events"; events: LogEvent[] } |
 const SYSTEM = [
   "Extract only completed habit events. Return a JSON object with status (events, clarify, or none), events, and question.",
   "Every event must have habitId from the catalog, quantity as a number, exact catalog unit, an ISO local date,",
-  "and evidence as a verbatim clause from the text or answer that shows the activity and amount.",
+  "and evidence as a verbatim clause from the text or answer that names the activity and shows the amount.",
   "All measured quantities require a stated unit. Do not guess a unit from the catalog or convert units.",
   "A clearly completed habit measured in check-ins may use quantity 1 without a number or unit.",
   "Use original local date unless the text explicitly selects another date. Yesterday is relative to the original date.",
@@ -33,13 +33,17 @@ const ALIASES = {
   miles: ["mile", "miles", "mi"],
 };
 
-function hasUnit(text: string, unit: string) {
-  const normalized = text.toLowerCase();
+function unitWords(unit: string) {
   const words = [unit];
   for (const values of Object.values(ALIASES)) {
     if (values.includes(unit)) words.push(...values);
   }
-  return words.some((word) => {
+  return words;
+}
+
+function hasUnit(text: string, unit: string) {
+  const normalized = text.toLowerCase();
+  return unitWords(unit).some((word) => {
     const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return new RegExp(`(?:^|[^\\p{L}])${escaped}(?:$|[^\\p{L}])`, "u").test(normalized);
   });
@@ -151,6 +155,45 @@ function supportsAmount(unit: string, quantity: unknown, evidence: string, answe
   return (answerAmounts.length ? answerAmounts : statedAmounts(support)).includes(quantity);
 }
 
+const IRREGULAR_FORMS = new Map([
+  ["do", ["did", "done"]], ["go", ["went", "gone"]], ["ride", ["rode", "ridden"]],
+  ["run", ["ran", "running"]], ["swim", ["swam", "swum", "swimming"]],
+]);
+
+function words(value: string) {
+  return value.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+}
+
+function matchesHabit(text: string, habit: Habit) {
+  const name = words(habit.name);
+  if (!name.length) return text.includes(habit.name);
+  const tokens = words(text);
+  return tokens.some((_, start) => name.every((word, offset) => {
+    const token = tokens[start + offset];
+    if (token === word) return true;
+    if (!/^[a-z]+$/.test(word)) return false;
+    const stem = word.replace(/e$/, "");
+    const plural = /[^aeiou]y$/.test(word) ? word.slice(0, -1) + "ies" : word + "s";
+    const past = /[^aeiou]y$/.test(word) ? word.slice(0, -1) + "ied" : stem + "ed";
+    const doubled = /^[^aeiou]*[aeiou][^aeiouwxy]$/.test(word) ? word + word.at(-1) : null;
+    return token === plural || token === past || token === stem + "ing" ||
+      (doubled !== null && (token === doubled + "ed" || token === doubled + "ing")) ||
+      (IRREGULAR_FORMS.get(word)?.includes(token) ?? false);
+  }));
+}
+
+const AMOUNT_WORDS = new Set([...VALUES.keys(), "a", "an", "and", "point", "of", "half", "halves", "quarter", "quarters"]);
+
+function amountOnly(evidence: string, unit: string) {
+  const allowed = unitWords(unit).flatMap(words);
+  return words(evidence).every((word) => /^\d+$/.test(word) || AMOUNT_WORDS.has(word) || allowed.includes(word));
+}
+
+function continuedAmount(text: string, evidence: string) {
+  const escaped = evidence.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp("\\banother\\s+" + escaped, "i").test(text);
+}
+
 function hasSeparateClauses(text: string, clauses: string[]) {
   const all = (1 << clauses.length) - 1;
   // Keep the earliest end of a non-overlapping match for each subset of clauses.
@@ -233,6 +276,15 @@ export async function interpretLog(
     }
     const unit = habit.unit.toLowerCase();
     const single = result.events.length === 1;
+    if (!matchesHabit(candidate.evidence, habit)) {
+      const date = candidate.date;
+      const identified = relevant.filter((entry) => activeOn(entry, date) && matchesHabit(input.text, entry));
+      const answerAmount = input.answer?.includes(candidate.evidence);
+      if (identified.length !== 1 || identified[0].id !== habit.id || !amountOnly(candidate.evidence, unit) ||
+        (!answerAmount && !continuedAmount(input.text, candidate.evidence))) {
+        return { status: "clarify", question: "Which habit did you complete? Please include its name and amount." };
+      }
+    }
     const evidence = single && input.answer ? input.text : candidate.evidence;
     if (!supportsAmount(unit, candidate.quantity, evidence, single ? input.answer : null)) {
       const question = `What was the amount for ${habit.name} in ${habit.unit}?`;

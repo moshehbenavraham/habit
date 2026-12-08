@@ -269,3 +269,27 @@ test("a repeated AI candidate needs separate evidence for each check-in", async 
   assert.equal(separate.status, "events");
   if (separate.status === "events") assert.deepEqual(separate.events.map((event) => event.quantityMilli), [20_000, 20_000]);
 });
+
+
+test("AI evidence identifies every credited habit, including habits sharing an amount", async () => {
+  const habit = { unit: "minutes", active_from: "2026-12-01", archived_on: null };
+  const habits = [{ ...habit, id: "walk", name: "Walk" }, { ...habit, id: "read", name: "Read" }];
+  const interpret = (text: string, candidates: [string, string][]) => interpretLog({
+    run: async () => ({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+      status: "events", events: candidates.map(([habitId, evidence]) =>
+        ({ habitId, evidence, quantity: 20, unit: habit.unit, date: "2026-12-07" })),
+    }) } }] }),
+  } as unknown as Ai, { text, answer: null, original_at: now, timezone }, habits, now);
+
+  const walking = "I walked twenty minutes";
+  assert.equal((await interpret(walking, [["read", walking]])).status, "clarify");
+  assert.equal((await interpret("I walked five minutes and swam twenty minutes",
+    [["walk", "swam twenty minutes"]])).status, "clarify");
+  const shared = "I walked and read for twenty minutes each";
+  const result = await interpret(shared, [["walk", shared], ["read", shared]]);
+  assert.equal(result.status, "events");
+  if (result.status === "events") {
+    assert.deepEqual(result.events.map(({ habitId, quantityMilli }) => [habitId, quantityMilli]),
+      [["walk", 20_000], ["read", 20_000]]);
+  }
+});
