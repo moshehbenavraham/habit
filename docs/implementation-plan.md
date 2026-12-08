@@ -2,6 +2,8 @@
 
 **Deliver a private tracker that works with an ordinary Telegram account.** The owner can log a habit in chat, correct it in a Mini App, and receive a reminder only when the habit is still due. One Cloudflare Worker serves the bot, dashboard, and clock. D1 holds the records they share. Workers AI handles opt-in text interpretation, voice transcription, and weekly coaching within the free allowance. Platform choices, quotas, and prior experiments are in the [research notes](./research.md).
 
+For current user, developer, and operator guides, use the [documentation index](README.md).
+
 ## Implementation status
 
 - [Foundation PR #1](https://github.com/moshehbenavraham/habit/pull/1) adds the Worker, Vite Mini App shell, initial owner migration, and CI. Use Node 24 and `npm ci`; run `npm run check`, `npm test`, `npm run db:local`, and `npm run deploy:preview`. For a local session, copy `.dev.vars.example` to `.dev.vars` and run `npm run dev` after applying migrations. The root checkout's `.env` is reserved for rollout. The dedicated worktree uses synthetic values.

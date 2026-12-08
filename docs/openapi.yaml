@@ -1,0 +1,603 @@
+openapi: 3.1.1
+info:
+  title: Habit Worker API
+  version: '0.1.0'
+  description: HTTP contract for the deployed Mini App and Telegram webhook on the current source branch.
+externalDocs:
+  description: Habit API reference
+  url: ./api.md
+security:
+  - TelegramInitData: []
+paths:
+  /api/dashboard:
+    get:
+      operationId: getDashboard
+      summary: Read the owner's tracker
+      responses:
+        '200':
+          description: Dashboard snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dashboard' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/preferences:
+    put:
+      operationId: setPreferences
+      summary: Set the timezone and first day of the week
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [timezone, weekStartsOn]
+              properties:
+                timezone: { $ref: '#/components/schemas/Timezone' }
+                weekStartsOn: { $ref: '#/components/schemas/WeekStart' }
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/ai-preferences:
+    put:
+      operationId: setAiPreferences
+      summary: Set text interpretation and optional voice transcription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [aiLogging]
+              properties:
+                aiLogging: { type: boolean }
+                aiVoice:
+                  type: boolean
+                  description: Omit to keep the existing voice setting when text logging is enabled.
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/coaching:
+    put:
+      operationId: setCoaching
+      summary: Set AI coaching for weekly recaps
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/habits:
+    post:
+      operationId: createHabit
+      summary: Create a habit with its first goal
+      requestBody: { $ref: '#/components/requestBodies/Habit' }
+      responses:
+        '201': { $ref: '#/components/responses/Identifier' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/habits/{habitId}:
+    parameters:
+      - name: habitId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Identifier' }
+    put:
+      operationId: updateHabit
+      summary: Rename a habit or change its goal
+      description: Keep the existing unit. The goal change takes effect on the owner's current local date.
+      requestBody: { $ref: '#/components/requestBodies/Habit' }
+      responses:
+        '200': { $ref: '#/components/responses/Identifier' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      operationId: archiveHabit
+      summary: Archive a habit and cancel its reminders
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/logs:
+    post:
+      operationId: createCheckIn
+      summary: Record or retry a check-in
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operationId, habitId, quantity]
+              properties:
+                operationId:
+                  type: string
+                  format: uuid
+                  description: Client-generated UUID. Reuse it with the same payload after an interrupted request.
+                habitId: { $ref: '#/components/schemas/Identifier' }
+                quantity: { $ref: '#/components/schemas/Quantity' }
+                date:
+                  type: string
+                  format: date
+                  description: Omit to use the owner's current date on the first save.
+      responses:
+        '200': { $ref: '#/components/responses/Saved', description: Matching check-in already saved }
+        '201': { $ref: '#/components/responses/Saved', description: New check-in saved }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/logs/{logId}:
+    parameters:
+      - name: logId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/LogIdentifier' }
+    put:
+      operationId: updateCheckIn
+      summary: Correct a check-in's amount or credited date
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quantity, date]
+              properties:
+                quantity: { $ref: '#/components/schemas/Quantity' }
+                date: { type: string, format: date }
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      operationId: deleteCheckIn
+      summary: Delete a check-in
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/schedules:
+    post:
+      operationId: createSchedule
+      summary: Create a habit reminder or weekly recap
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScheduleInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Identifier' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/schedules/{scheduleId}:
+    parameters:
+      - name: scheduleId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Identifier' }
+    put:
+      operationId: updateSchedule
+      summary: Update a schedule using its current revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/ScheduleInput'
+                - type: object
+                  required: [revision]
+                  properties:
+                    revision: { $ref: '#/components/schemas/Revision' }
+      responses:
+        '200': { $ref: '#/components/responses/Identifier' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      operationId: controlSchedule
+      summary: Snooze, pause, resume, or cancel a schedule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, revision]
+              properties:
+                action: { type: string, enum: [snooze, pause, resume, cancel] }
+                revision: { $ref: '#/components/schemas/Revision' }
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/export:
+    get:
+      operationId: exportData
+      summary: Export the owner's tracker data as JSON
+      responses:
+        '200':
+          description: Versioned export
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Export' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/data:
+    delete:
+      operationId: deleteData
+      summary: Delete the owner's live tracker data
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmation]
+              properties:
+                confirmation: { type: string, const: DELETE }
+      responses:
+        '200':
+          description: Data deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: boolean, const: true }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /telegram/webhook:
+    post:
+      operationId: receiveTelegramUpdate
+      summary: Receive an update from Telegram
+      security:
+        - TelegramWebhookSecret: []
+      externalDocs:
+        description: Telegram Bot API Update object
+        url: https://core.telegram.org/bots/api#update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Telegram Update object. Habit processes supported private message updates.
+              required: [update_id]
+              properties:
+                update_id: { type: integer, minimum: 0 }
+                message:
+                  type: object
+                  properties:
+                    date: { type: integer, description: Telegram message timestamp in Unix seconds. }
+                    from: { type: object }
+                    chat: { type: object }
+                    text: { type: string }
+                    voice: { type: object }
+      responses:
+        '200':
+          description: Acknowledgment or inline Telegram Bot API response
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [ok]
+                    properties:
+                      ok: { type: boolean, const: true }
+                  - type: object
+                    required: [method, chat_id, text]
+                    properties:
+                      method: { type: string, const: sendMessage }
+                      chat_id: { type: string }
+                      text: { type: string }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized', description: Missing or incorrect webhook secret }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    TelegramInitData:
+      type: apiKey
+      in: header
+      name: X-Telegram-Init-Data
+      description: Signed launch data from Telegram.WebApp.initData.
+    TelegramWebhookSecret:
+      type: apiKey
+      in: header
+      name: X-Telegram-Bot-Api-Secret-Token
+      description: Shared secret configured at Telegram webhook registration.
+  requestBodies:
+    Habit:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name, unit, period, target, weekdays]
+            properties:
+              name: { type: string, minLength: 1, maxLength: 80 }
+              unit: { type: string, minLength: 1, maxLength: 24 }
+              period: { $ref: '#/components/schemas/GoalPeriod' }
+              target: { $ref: '#/components/schemas/Quantity' }
+              weekdays: { $ref: '#/components/schemas/Weekdays' }
+  responses:
+    Saved:
+      description: Change saved
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [saved]
+            properties:
+              saved: { type: boolean, const: true }
+    Identifier:
+      description: Identifier of the saved resource
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id]
+            properties:
+              id: { $ref: '#/components/schemas/Identifier' }
+    Invalid:
+      description: Invalid input, unavailable resource, or stale schedule revision
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Invalid, expired, or revoked Telegram launch data
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Owner setup incomplete or the account is outside the owner allowlist
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Owner setup or timezone required, or prior check-in differs from the retried operation
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: Maintenance mode or temporary Worker failure
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    Identifier:
+      type: string
+      format: uuid
+      description: Use the lowercase ID returned by the API.
+    LogIdentifier:
+      type: string
+      pattern: '^[0-9a-f-]{36}[.][0-9]+$'
+      description: Composite check-in ID returned by the dashboard.
+    Timezone:
+      type: string
+      maxLength: 64
+      examples: [Asia/Jerusalem]
+    WeekStart:
+      type: integer
+      enum: [0, 1]
+      description: Sunday is 0 and Monday is 1.
+    Weekdays:
+      type: integer
+      minimum: 1
+      maximum: 127
+      description: Weekday mask. Sunday is bit 0, Saturday is bit 6.
+    GoalPeriod:
+      type: string
+      enum: [day, week]
+    Quantity:
+      type: number
+      minimum: 0.001
+      maximum: 1000000
+      multipleOf: 0.001
+      description: Amount in the habit's configured units.
+    QuantityMilli:
+      type: integer
+      minimum: 1
+      maximum: 1000000000
+      description: Amount in thousandths of the habit's configured units.
+    Flag:
+      type: integer
+      enum: [0, 1]
+      description: Stored flag. False is 0 and true is 1.
+    Revision:
+      type: integer
+      minimum: 1
+    LocalMinute:
+      type: integer
+      minimum: 0
+      maximum: 1439
+    ScheduleKind:
+      type: string
+      enum: [habit, weekly]
+    ScheduleInput:
+      type: object
+      required: [kind, minute, weekdays]
+      properties:
+        kind: { $ref: '#/components/schemas/ScheduleKind' }
+        habitId:
+          oneOf:
+            - $ref: '#/components/schemas/Identifier'
+            - type: 'null'
+        minute: { $ref: '#/components/schemas/LocalMinute' }
+        weekdays: { $ref: '#/components/schemas/Weekdays' }
+      if:
+        properties:
+          kind: { const: habit }
+      then:
+        required: [habitId]
+        properties:
+          habitId: { $ref: '#/components/schemas/Identifier' }
+      else:
+        properties:
+          weekdays: { enum: [1, 2, 4, 8, 16, 32, 64] }
+    Preferences:
+      type: object
+      required: [timezone, weekStartsOn, aiLogging, aiVoice, aiCoaching]
+      properties:
+        timezone: { type: [string, 'null'] }
+        weekStartsOn: { $ref: '#/components/schemas/WeekStart' }
+        aiLogging: { type: boolean }
+        aiVoice: { type: boolean }
+        aiCoaching: { type: boolean }
+    Habit:
+      type: object
+      required: [id, name, unit, active_from, archived_on]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        name: { type: string }
+        unit: { type: string }
+        active_from: { type: string, format: date }
+        archived_on: { type: [string, 'null'], format: date }
+    Goal:
+      type: object
+      required: [habit_id, effective_from, period, target_milli, weekdays]
+      properties:
+        habit_id: { $ref: '#/components/schemas/Identifier' }
+        effective_from: { type: string, format: date }
+        period: { $ref: '#/components/schemas/GoalPeriod' }
+        target_milli: { $ref: '#/components/schemas/QuantityMilli' }
+        weekdays: { $ref: '#/components/schemas/Weekdays' }
+    Log:
+      type: object
+      required: [id, habit_id, quantity_milli, credited_on, timezone, occurred_at]
+      properties:
+        id: { $ref: '#/components/schemas/LogIdentifier' }
+        habit_id: { $ref: '#/components/schemas/Identifier' }
+        quantity_milli: { $ref: '#/components/schemas/QuantityMilli' }
+        credited_on: { type: string, format: date }
+        timezone: { type: string }
+        occurred_at: { type: [integer, 'null'], description: Unix milliseconds when available. }
+    TrackerData:
+      type: object
+      required: [habits, goals, logs]
+      properties:
+        habits:
+          type: array
+          items: { $ref: '#/components/schemas/Habit' }
+        goals:
+          type: array
+          items: { $ref: '#/components/schemas/Goal' }
+        logs:
+          type: array
+          items: { $ref: '#/components/schemas/Log' }
+    Schedule:
+      type: object
+      required: [id, habit_id, kind, minute, weekdays, timezone, enabled, revision, next_due_at, next_due_on, snoozed_until]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        habit_id:
+          oneOf:
+            - $ref: '#/components/schemas/Identifier'
+            - type: 'null'
+        kind: { $ref: '#/components/schemas/ScheduleKind' }
+        minute: { $ref: '#/components/schemas/LocalMinute' }
+        weekdays: { $ref: '#/components/schemas/Weekdays' }
+        timezone: { type: string }
+        enabled: { $ref: '#/components/schemas/Flag' }
+        revision: { $ref: '#/components/schemas/Revision' }
+        next_due_at: { type: integer, description: Unix milliseconds. }
+        next_due_on: { type: string, format: date }
+        snoozed_until: { type: [integer, 'null'], description: Unix milliseconds. }
+    Dashboard:
+      allOf:
+        - $ref: '#/components/schemas/TrackerData'
+        - type: object
+          required: [preferences, today, deliveryEnabled, deliveryPaused, schedules]
+          properties:
+            preferences: { $ref: '#/components/schemas/Preferences' }
+            today: { type: [string, 'null'], format: date }
+            deliveryEnabled: { type: boolean }
+            deliveryPaused: { type: boolean }
+            schedules:
+              type: array
+              items:
+                allOf:
+                  - $ref: '#/components/schemas/Schedule'
+                  - type: object
+                    required: [ready_at]
+                    properties:
+                      ready_at: { type: integer, description: Effective next delivery time in Unix milliseconds. }
+    Export:
+      allOf:
+        - $ref: '#/components/schemas/TrackerData'
+        - type: object
+          required: [version, exportedAt, quantityScale, preferences, schedules]
+          properties:
+            version: { type: integer, const: 1 }
+            exportedAt: { type: string, format: date-time }
+            quantityScale: { type: integer, const: 1000 }
+            preferences:
+              allOf:
+                - $ref: '#/components/schemas/Preferences'
+                - type: object
+                  required: [deliveryEnabled]
+                  properties:
+                    deliveryEnabled: { type: boolean }
+            schedules:
+              type: array
+              items:
+                allOf:
+                  - $ref: '#/components/schemas/Schedule'
+                  - type: object
+                    required: [canceled]
+                    properties:
+                      canceled: { $ref: '#/components/schemas/Flag' }
