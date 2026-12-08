@@ -105,9 +105,11 @@ async function startHabitDelivery(db: D1Database, owner: Owner, attempt: Attempt
       SELECT h.name, h.unit, g.target_milli - coalesce((
         SELECT sum(quantity_milli) FROM habit_logs
         WHERE owner_id = h.owner_id AND habit_id = h.id
-          AND credited_on BETWEEN CASE g.period WHEN 'week' THEN ? ELSE ? END AND ?
+          AND credited_on BETWEEN
+            CASE g.period WHEN 'week' THEN date(?, '-' || ((? + 7 - o.week_starts_on) % 7) || ' days')
+              ELSE ? END AND ?
       ), 0) AS remaining
-      FROM habits h CROSS JOIN effective g
+      FROM habits h JOIN owners o ON o.id = h.owner_id CROSS JOIN effective g
       WHERE h.owner_id = ? AND h.id = ? AND h.active_from <= ?
         AND (h.archived_on IS NULL OR h.archived_on > ?) AND (g.weekdays & ?) <> 0
     )
@@ -115,7 +117,7 @@ async function startHabitDelivery(db: D1Database, owner: Owner, attempt: Attempt
       AND EXISTS (SELECT 1 FROM due WHERE remaining > 0)
     RETURNING (SELECT name FROM due) AS name, (SELECT unit FROM due) AS unit,
       (SELECT remaining FROM due) AS remaining
-  `).bind(owner.id, habitId, date, weekStart(date, owner.week_starts_on), date, date, owner.id,
+  `).bind(owner.id, habitId, date, date, weekday(date), date, date, owner.id,
     habitId, date, date, 1 << weekday(date), ...sendParameters(owner, attempt, now))
     .first<{ name: string; unit: string; remaining: number }>();
   return goal

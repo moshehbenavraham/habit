@@ -164,6 +164,42 @@ test("preferences reschedule local time atomically and the weekly recap has a st
   assert.equal((await fx.status(schedule))?.state, "sent");
 });
 
+test("changing the week start keeps a snoozed habit occurrence eligible", async (t) => {
+  const fx = await setup(t);
+  const id = await fx.create(await fx.habit("Walk"));
+  await claimReminders(fx.db, await fx.owner(), due);
+  await fx.control(id, "snooze", due + minute);
+  const snoozed = await fx.schedule(id);
+
+  await saveClockPreferences(fx.db, ownerId, timezone, 0, due + 2 * minute);
+  assert.deepEqual(await fx.schedule(id), snoozed);
+  await fx.tick(snoozed.ready_at - 1);
+  assert.equal(fx.deliveries.length, 0);
+  await fx.tick(snoozed.ready_at);
+  assert.match(fx.deliveries[0], /Walk/);
+  assert.equal((await fx.status(id))?.state, "sent");
+  assert.equal((await fx.schedule(id)).next_due_on, "2026-12-08");
+});
+
+test("a claimed weekly-target habit uses the current week start when sending", async (t) => {
+  const fx = await setup(t);
+  const walk = await saveHabit(fx.db, ownerId, "2026-12-01", {
+    name: "Walk", unit: "minutes", target: 20, period: "week", weekdays: 127,
+  });
+  const id = await fx.create(walk);
+  await writeSubmission(fx.db, ownerId, "telegram", "sunday-walk", [{
+    habitId: walk, date: "2026-12-06", quantityMilli: 20_000, timezone, occurredAt: null,
+  }], due);
+  const mondayOwner = await fx.owner();
+  await claimReminders(fx.db, mondayOwner, due);
+  await saveClockPreferences(fx.db, ownerId, timezone, 0, due + minute);
+
+  await deliverReminders(fx.env, mondayOwner, due + minute, fx.deliver);
+  assert.equal(fx.deliveries.length, 0);
+  assert.equal((await fx.status(id))?.state, "suppressed");
+  assert.equal((await fx.schedule(id)).revision, 1);
+});
+
 test("snoozing a queued delivery defers that occurrence rather than tomorrow's", async (t) => {
   const fx = await setup(t);
   const id = await fx.create(await fx.habit("Walk"));
