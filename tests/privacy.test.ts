@@ -79,17 +79,25 @@ test("export is owner-only and confirmed deletion stops queued work and removes 
   assert.equal((await request("data", "DELETE", { confirmation: "delete" })).status, 400);
 
   assert.ok((await request("data", "DELETE", { confirmation: "DELETE" })).ok);
-  assert.equal((await request("dashboard")).status, 409);
+  const checkpoint = await db.prepare("SELECT deleted_at FROM deletion_checkpoint WHERE id = 1").first<number>("deleted_at");
+  assert.ok(checkpoint && checkpoint >= now);
+  const fresh = Math.floor(checkpoint / 1000) * 1000 + 1000;
+  for (const path of ["dashboard", "export"]) {
+    const revoked = await request(path);
+    assert.equal(revoked.status, 401, path);
+    assert.match((await revoked.json() as { error: string }).error, /Reopen the Mini App/);
+    const unpaired = await request(path, "GET", undefined, ownerId, fresh);
+    assert.equal(unpaired.status, 409, path);
+    assert.match((await unpaired.json() as { error: string }).error, /Send \/start/);
+  }
+  assert.equal((await request("data", "DELETE", { confirmation: "DELETE" })).status, 401);
   await runReminders(env, due, async () => { throw Error("deleted delivery must not execute"); });
   for (const table of ["owners", "habits", "habit_goals", "habit_logs", "submissions",
     "schedules", "reminder_deliveries", "language_jobs", "weekly_coaching"]) {
     assert.equal(await db.prepare(`SELECT count(*) AS total FROM ${table}`).first<number>("total"), 0, table);
   }
-  const checkpoint = await db.prepare("SELECT deleted_at FROM deletion_checkpoint WHERE id = 1").first<number>("deleted_at");
-  assert.ok(checkpoint && checkpoint >= now);
   await startOwner(db, ownerId, ownerId, checkpoint);
   assert.equal(await readOwner(db, ownerId), null);
-  const fresh = Math.ceil(checkpoint / 1000) * 1000 + 1000;
   await startOwner(db, ownerId, ownerId, fresh);
   await saveClockPreferences(db, ownerId, "UTC", 0, fresh);
   await languageConsent(db, ownerId, true, true);
@@ -188,5 +196,52 @@ test("delayed Mini App writes cannot change a recreated tracker", { timeout: 15_
   assert.equal(fresh?.ai_coaching, 0);
   for (const table of ["habits", "schedules"]) {
     assert.equal(await db.prepare(`SELECT count(*) AS total FROM ${table}`).first("total"), 0);
+  }
+});
+
+test("dashboard and export check the session in the same snapshot as tracker data", async (t) => {
+  const db = await testDatabase(t);
+  const before = Date.now() - 4_000;
+  await startOwner(db, ownerId, ownerId, before);
+  const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token } as Env;
+  const request = (path: string, time: number) => new Request("https://habit.test/api/" + path, {
+    headers: { "X-Telegram-Init-Data": signInitData(time) },
+  });
+
+  const reads = ["dashboard", "export"].map((path) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const stalled = new Proxy(db, {
+      get(target, key) {
+        if (key === "batch") return async (statements: D1PreparedStatement[]) => {
+          entered.resolve();
+          await release.promise;
+          return target.batch(statements);
+        };
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const response = worker.fetch(request(path, before), { ...env, DB: stalled });
+    return { path, entered: entered.promise, release: release.resolve, response };
+  });
+  await Promise.all(reads.map(({ entered }) => entered));
+  const deletedAt = before + 1_000;
+  assert.equal(await deleteOwnerData(db, ownerId, "DELETE", deletedAt, before), true);
+  const freshAt = before + 2_000;
+  await startOwner(db, ownerId, ownerId, freshAt);
+  await saveClockPreferences(db, ownerId, "UTC", 0, freshAt);
+  const habitId = await saveHabit(db, ownerId, "2026-12-01", {
+    name: "New tracker habit", unit: "minutes", period: "day", target: 12, weekdays: 127,
+  });
+
+  for (const read of reads) read.release();
+  for (const { path, response } of reads) {
+    assert.equal((await response).status, 401, path);
+    const current = await worker.fetch(request(path, freshAt), env);
+    assert.equal(current.status, 200);
+    const snapshot = await current.json() as { habits: { id: string }[]; preferences: { timezone: string } };
+    assert.equal(snapshot.preferences.timezone, "UTC");
+    assert.deepEqual(snapshot.habits.map(({ id }) => id), [habitId]);
   }
 });

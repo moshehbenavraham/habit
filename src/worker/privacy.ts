@@ -1,15 +1,15 @@
-import type { Owner } from "../domain/habits.ts";
-import { AFTER_DELETION, InputError, trackerData } from "./data.ts";
+import type { Owner, TrackerData } from "../domain/habits.ts";
+import { AFTER_DELETION, InputError } from "./data.ts";
 
-export async function exportOwnerData(db: D1Database, owner: Owner, now: number) {
-  const [data, { results: schedules }] = await Promise.all([
-    trackerData(db, owner.id),
-    db.prepare(`
-      SELECT id, habit_id, kind, minute, weekdays, timezone, enabled, canceled, revision,
-        next_due_at, next_due_on, snoozed_until
-      FROM schedules WHERE owner_id = ? ORDER BY id
-    `).bind(owner.id).all(),
-  ]);
+export function exportSchedulesQuery(db: D1Database, ownerId: string) {
+  return db.prepare(`
+    SELECT id, habit_id, kind, minute, weekdays, timezone, enabled, canceled, revision,
+      next_due_at, next_due_on, snoozed_until
+    FROM schedules WHERE owner_id = ? ORDER BY id
+  `).bind(ownerId);
+}
+
+export function formatOwnerExport(owner: Owner, data: TrackerData, schedules: unknown[], now: number) {
   return {
     version: 1,
     exportedAt: new Date(now).toISOString(),
