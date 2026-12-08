@@ -1,6 +1,6 @@
 import { isTimezone } from "../domain/calendar.ts";
 import type { Owner } from "../domain/habits.ts";
-import { nextOccurrence } from "../domain/scheduling.ts";
+import { MAX_REMINDER_NOTES_LENGTH, nextOccurrence } from "../domain/scheduling.ts";
 import type { Schedule } from "../domain/scheduling.ts";
 import { AFTER_DELETION, InputError, isAfterDeletion, readOwner, requireCurrentSession } from "./data.ts";
 
@@ -17,7 +17,7 @@ export function visibleSchedulesQuery(db: D1Database, ownerId: string) {
       ) AS pending_snooze
       FROM schedules s WHERE s.owner_id = ? AND s.canceled = 0
     )
-    SELECT id, habit_id, kind, minute, weekdays, timezone, enabled, revision, next_due_at, next_due_on,
+    SELECT id, habit_id, kind, notes, minute, weekdays, timezone, enabled, revision, next_due_at, next_due_on,
       CASE WHEN pending_snooze THEN snoozed_until ELSE ready_at END AS ready_at,
       CASE WHEN pending_snooze OR snoozed_until >= next_due_at THEN snoozed_until END AS snoozed_until
     FROM visible ORDER BY enabled DESC, ready_at
@@ -29,6 +29,17 @@ export async function readSchedules(db: D1Database, ownerId: string) {
 }
 
 const STALE = "This schedule changed. Refresh the dashboard and try again.";
+
+function scheduleNotes(value: unknown) {
+  if (value === undefined) return null;
+  if (typeof value !== "string" || !value.isWellFormed() || value.includes("\0")) {
+    throw new InputError("Enter valid text for the reminder notes.");
+  }
+  if ([...value].length > MAX_REMINDER_NOTES_LENGTH) {
+    throw new InputError("Reminder notes can contain up to 16,384 characters.");
+  }
+  return value.trim() ? value.replace(/\r\n?/g, "\n") : "";
+}
 
 export async function saveSchedule(
   db: D1Database, owner: Owner, now: number, input: Record<string, unknown>, id?: string,
@@ -49,6 +60,12 @@ export async function saveSchedule(
   const next = nextOccurrence({ timezone, minute, weekdays }, now);
   const scheduleId = id ?? crypto.randomUUID();
   const target = kind === "habit" ? habitId : null;
+  const notes = scheduleNotes(input.notes);
+  const currentRule = id ? await db.prepare(
+    "SELECT kind, habit_id, minute, weekdays, timezone FROM schedules WHERE owner_id = ? AND id = ? AND revision = ?",
+  ).bind(owner.id, id, revision).first<Pick<Schedule, "kind" | "habit_id" | "minute" | "weekdays" | "timezone">>() : null;
+  const sameRule = Number(currentRule?.kind === kind && currentRule.habit_id === target &&
+    currentRule.minute === minute && currentRule.weekdays === weekdays && currentRule.timezone === timezone);
   const canSave = `
     EXISTS (SELECT 1 FROM owners WHERE id = ? AND timezone = ? AND week_starts_on = ?)
       AND (? IS NULL OR EXISTS (SELECT 1 FROM habits WHERE owner_id = ? AND id = ? AND archived_on IS NULL))
@@ -57,18 +74,26 @@ export async function saveSchedule(
   const guard = [owner.id, timezone, owner.week_starts_on, target, owner.id, target, issuedAt];
   const mutation = id ? db.prepare(`
     UPDATE schedules SET kind = ?, habit_id = ?, minute = ?, weekdays = ?, timezone = ?, revision = revision + 1,
-      snoozed_until = NULL, next_due_at = ?, next_due_on = ?
+      snoozed_until = CASE WHEN ? THEN snoozed_until END,
+      next_due_at = CASE WHEN ? THEN next_due_at ELSE ? END,
+      next_due_on = CASE WHEN ? THEN next_due_on ELSE ? END, notes = coalesce(?, notes)
     WHERE owner_id = ? AND id = ? AND revision = ? AND canceled = 0 AND ${canSave}
-  `).bind(kind, target, minute, weekdays, timezone, next.at, next.date, owner.id, scheduleId, revision, ...guard)
+  `).bind(kind, target, minute, weekdays, timezone, sameRule, sameRule, next.at, sameRule, next.date, notes,
+      owner.id, scheduleId, revision, ...guard)
     : db.prepare(`
-      INSERT INTO schedules (id, owner_id, habit_id, kind, minute, weekdays, timezone, next_due_at, next_due_on)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${canSave}
+      INSERT INTO schedules (id, owner_id, habit_id, kind, minute, weekdays, timezone, next_due_at, next_due_on, notes)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${canSave}
         AND (SELECT count(*) FROM schedules WHERE owner_id = ? AND canceled = 0) < ?
-    `).bind(scheduleId, owner.id, target, kind, minute, weekdays, timezone, next.at, next.date,
+    `).bind(scheduleId, owner.id, target, kind, minute, weekdays, timezone, next.at, next.date, notes ?? "",
       ...guard, owner.id, MAX_SCHEDULES);
   const [saved] = await db.batch([
     mutation,
     db.prepare("UPDATE owners SET schedule_revision = schedule_revision + 1 WHERE id = ? AND changes() = 1").bind(owner.id),
+    ...(sameRule ? [db.prepare(`
+      UPDATE reminder_deliveries SET schedule_revision = schedule_revision + 1
+      WHERE owner_id = ? AND schedule_id = ? AND schedule_revision = ?
+        AND state IN ('claimed', 'retry', 'sending') AND changes() = 1
+    `).bind(owner.id, scheduleId, revision)] : []),
   ]);
   if (saved.meta.changes !== 1) {
     await requireCurrentSession(db, issuedAt);

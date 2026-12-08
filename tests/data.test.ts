@@ -13,7 +13,8 @@ const friday = "2026-12-04";
 const monday = "2026-12-07";
 
 test("D1 schema upgrades with data and accepts a two-habit receipt exactly once", async (t) => {
-  const db = await testDatabase(t, async (db) => {
+  const db = await testDatabase(t, async (db, filename) => {
+    if (filename !== "0001_owner.sql") return;
     await db.prepare("INSERT INTO owners (id, chat_id, timezone) VALUES (?, ?, ?)")
       .bind(ownerId, ownerId, timezone).run();
   });

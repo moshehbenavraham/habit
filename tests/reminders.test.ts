@@ -267,6 +267,60 @@ test("snoozing a queued delivery defers that occurrence rather than tomorrow's",
   assert.equal((await fx.schedule(id)).next_due_on, "2026-12-08");
 });
 
+test("rule-preserving edits keep unclaimed and snoozed reminder occurrences", async (t) => {
+  const fx = await setup(t);
+  const habitId = await fx.habit("Walk");
+  const edit = async (id: string, at: number, notes: string) => saveSchedule(fx.db, await fx.owner(), at, {
+    kind: "habit", habitId, minute: 21 * 60, weekdays: 127, revision: (await fx.schedule(id)).revision, notes,
+  }, id);
+
+  const overdue = await fx.create(habitId);
+  await edit(overdue, due + minute, "New notes for the due reminder");
+  assert.equal((await fx.schedule(overdue)).next_due_at, due);
+  await fx.tick(due + minute);
+  assert.match(fx.deliveries[0], /New notes for the due reminder$/);
+
+  const snoozed = await fx.create(habitId);
+  await claimReminders(fx.db, await fx.owner(), due);
+  await fx.control(snoozed, "snooze", due + minute);
+  const before = await fx.schedule(snoozed);
+  await edit(snoozed, due + 2 * minute, "New notes while snoozed");
+  const after = await fx.schedule(snoozed);
+  assert.equal(after.revision, before.revision + 1);
+  assert.equal(after.ready_at, before.ready_at);
+  assert.equal(after.next_due_at, before.next_due_at);
+  await fx.tick(before.ready_at - 1);
+  assert.equal(fx.deliveries.length, 1);
+  await Promise.all([fx.tick(before.ready_at), fx.tick(before.ready_at)]);
+  assert.equal(fx.deliveries.length, 2);
+  assert.match(fx.deliveries[1], /New notes while snoozed$/);
+  assert.equal((await fx.status(snoozed))?.state, "sent");
+});
+
+test("editing notes during an in-flight send preserves a definite rate-limit retry", async (t) => {
+  const fx = await setup(t);
+  const habitId = await fx.habit("Walk");
+  const id = await fx.create(habitId);
+  let sentText = "";
+  await runReminders(fx.env, due, async (_token, _chatId, text) => {
+    sentText = text;
+    await saveSchedule(fx.db, await fx.owner(), due + 1, {
+      kind: "habit", habitId, minute: 21 * 60, weekdays: 127, revision: (await fx.schedule(id)).revision,
+      notes: "Notes added while sending",
+    }, id);
+    return { status: "limited", retryAfter: 30 };
+  });
+  assert.doesNotMatch(sentText, /Notes added while sending/);
+  assert.equal((await fx.status(id))?.state, "retry");
+  const retryAt = await fx.retryTime(id);
+  await fx.tick(retryAt - 1);
+  assert.deepEqual(fx.deliveries, []);
+  await Promise.all([fx.tick(retryAt), fx.tick(retryAt)]);
+  assert.equal(fx.deliveries.length, 1);
+  assert.match(fx.deliveries[0], /Notes added while sending$/);
+  assert.equal((await fx.status(id))?.telegram_message_id, 123);
+});
+
 test("catch-up delivers the latest eligible occurrence after downtime, including the deadline", async (t) => {
   const fx = await setup(t);
   const habitId = await fx.habit("Catch-up");
@@ -313,7 +367,7 @@ test("a stale send attempt cannot suppress a newer rate-limit retry", async (t) 
   fx.result({ status: "limited", retryAfter: 30 });
   await fx.tick(due);
   const previous = await fx.db.prepare(`
-    SELECT d.*, s.kind, s.habit_id FROM reminder_deliveries d JOIN schedules s ON s.id = d.schedule_id
+    SELECT d.*, s.kind, s.habit_id, s.notes FROM reminder_deliveries d JOIN schedules s ON s.id = d.schedule_id
     WHERE d.owner_id = ? AND d.schedule_id = ?
   `).bind(ownerId, id).first<Parameters<typeof sendAttempt>[2]>();
   assert.ok(previous);
@@ -382,6 +436,31 @@ test("timezone changes clear the old local snooze without changing the new wall 
   assert.equal(after.snoozed_until, null);
   assert.equal(after.ready_at, wallMinute(today, 21 * 60, "Africa/Lagos"));
   assert.ok(after.ready_at < before.ready_at);
+});
+
+test("a long weekly summary keeps its text valid at an emoji boundary", async (t) => {
+  const fx = await setup(t);
+  const headline = "Week of 2026-11-30\n0 complete days · 1 partial · 6 missed";
+  const firstNames = Array.from({ length: 37 }, (_, index) => String(index).padStart(2, "0").padEnd(80, "x"));
+  const prefix = [headline, ...firstNames.map((name) => name + " · 1 units")].join("\n") + "\n";
+  const lastNamePrefix = "z".repeat(3499 - prefix.length);
+  const names = [...firstNames, lastNamePrefix + "🧘"];
+  const habitIds = await Promise.all(names.map((name) => saveHabit(fx.db, ownerId, "2026-11-30", {
+    name, unit: "units", target: 20, period: "day", weekdays: 127,
+  })));
+  for (let offset = 0; offset < habitIds.length; offset += 8) {
+    await writeSubmission(fx.db, ownerId, "dashboard", "weekly-recap-" + offset,
+      habitIds.slice(offset, offset + 8).map((habitId) => ({
+        habitId, date: "2026-12-06", quantityMilli: 1_000, timezone, occurredAt: null,
+      })), due - minute);
+  }
+  await saveSchedule(fx.db, await fx.owner(), due - minute, {
+    kind: "weekly", minute: 21 * 60, weekdays: 2, notes: "Full notes still follow the report.",
+  });
+  await fx.tick(due);
+  assert.equal(fx.deliveries.length, 1);
+  assert.equal(fx.deliveries[0].isWellFormed(), true);
+  assert.equal(fx.deliveries[0], "📊 Weekly summary\n" + prefix + lastNamePrefix + "\n\nFull notes still follow the report.");
 });
 
 test("weekly retry backoff starts after coaching and Telegram finish", async (t) => {

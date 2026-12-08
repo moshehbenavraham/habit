@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useId, useState } from "react";
+import { MAX_REMINDER_NOTES_LENGTH } from "../domain/scheduling.ts";
 import type { Schedule } from "../domain/scheduling.ts";
 import type { Dashboard } from "./client.ts";
 import { ActionForm } from "./forms.tsx";
@@ -9,6 +10,29 @@ const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 function clock(minute: number) {
   const hour = String(Math.floor(minute / 60)).padStart(2, "0");
   return `${hour}:${String(minute % 60).padStart(2, "0")}`;
+}
+
+function ScheduleNotes({ initial }: { initial: string }) {
+  const help = useId();
+  const [count, setCount] = useState(() => [...initial].length);
+  const limit = MAX_REMINDER_NOTES_LENGTH;
+  const tooLong = count > limit;
+
+  return <div>
+    <label>Notes or links (optional)
+      <textarea name="notes" rows={4} defaultValue={initial} aria-describedby={help}
+        aria-invalid={tooLong || undefined}
+        onChange={(event) => {
+          const field = event.currentTarget;
+          const length = [...field.value].length;
+          field.setCustomValidity(length > limit ? "Shorten your notes to 16,384 characters." : "");
+          setCount(length);
+        }} />
+    </label>
+    <small id={help} className={tooLong ? "error" : "muted"}>
+      Sent with this schedule in Telegram. {count.toLocaleString()} / {limit.toLocaleString()} characters
+    </small>
+  </div>;
 }
 
 function ScheduleForm({ data, schedule, close, mutate }: {
@@ -25,7 +49,8 @@ function ScheduleForm({ data, schedule, close, mutate }: {
     const mask = kind === "weekly" ? 1 << Number(form.get("day")) : form.getAll("days")
       .reduce<number>((value, day) => value | (1 << Number(day)), 0);
     await mutate(schedule ? `schedules/${schedule.id}` : "schedules", schedule ? "PUT" : "POST", {
-      kind, habitId: form.get("habitId"), minute: hours * 60 + minutes, weekdays: mask, revision: schedule?.revision,
+      kind, habitId: form.get("habitId"), minute: hours * 60 + minutes, weekdays: mask,
+      revision: schedule?.revision, notes: form.get("notes"),
     });
     close();
   }}>
@@ -53,6 +78,7 @@ function ScheduleForm({ data, schedule, close, mutate }: {
     }>
       {weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}
     </select></label>}
+    <ScheduleNotes initial={schedule?.notes ?? ""} />
     <div className="actions"><button className="primary" type="submit">Save schedule</button>
       <button type="button" onClick={close}>Close</button></div>
   </ActionForm>;

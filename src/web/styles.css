@@ -45,7 +45,7 @@ body { margin: 0; }
 button, summary { cursor: pointer; }
 button:disabled { cursor: wait; opacity: .65; }
 
-:where(button, input, select, summary):focus-visible {
+:where(button, input, select, summary, textarea):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
@@ -408,7 +408,7 @@ progress::-moz-progress-bar { background: var(--sage); border-radius: 99px; }
 .text-action { color: var(--panel); font-weight: 700; }
 .text-action:hover { text-decoration: underline; }
 
-input:not([type=checkbox]), select {
+input:not([type=checkbox]), select, textarea {
   width: 100%;
   min-width: 0;
   min-height: var(--action-height);
@@ -422,6 +422,7 @@ input:not([type=checkbox]), select {
 
 input::placeholder { color: var(--muted); opacity: 1; }
 input[readonly] { background: #efe5e7; }
+.editor textarea { resize: vertical; }
 fieldset { min-width: 0; }
 .editor fieldset { display: grid; gap: 12px; }
 .editor fieldset > button { justify-self: start; }

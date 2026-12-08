@@ -10,9 +10,9 @@ export function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-export async function jsonObject(request: Request) {
+export async function jsonObject(request: Request, maxLength = 32_768) {
   const body = await request.text();
-  if (body.length > 32_768) throw new InputError("The request is too large.");
+  if (body.length > maxLength) throw new InputError("The request is too large.");
   try {
     const value = record(JSON.parse(body));
     if (value) return value;

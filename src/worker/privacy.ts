@@ -3,7 +3,7 @@ import { AFTER_DELETION, InputError } from "./data.ts";
 
 export function exportSchedulesQuery(db: D1Database, ownerId: string) {
   return db.prepare(`
-    SELECT id, habit_id, kind, minute, weekdays, timezone, enabled, canceled, revision,
+    SELECT id, habit_id, kind, notes, minute, weekdays, timezone, enabled, canceled, revision,
       next_due_at, next_due_on, snoozed_until
     FROM schedules WHERE owner_id = ? ORDER BY id
   `).bind(ownerId);

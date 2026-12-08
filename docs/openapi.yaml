@@ -487,6 +487,10 @@ components:
     ScheduleKind:
       type: string
       enum: [habit, weekly]
+    ScheduleNotes:
+      type: string
+      maxLength: 16384
+      description: Plain text, including links, sent with this schedule's Telegram message.
     ScheduleInput:
       type: object
       required: [kind, minute, weekdays]
@@ -498,6 +502,9 @@ components:
             - type: 'null'
         minute: { $ref: '#/components/schemas/LocalMinute' }
         weekdays: { $ref: '#/components/schemas/Weekdays' }
+        notes:
+          $ref: '#/components/schemas/ScheduleNotes'
+          description: Omit to keep existing notes on update. Use an empty string to clear them.
       if:
         properties:
           kind: { const: habit }
@@ -560,7 +567,7 @@ components:
           items: { $ref: '#/components/schemas/Log' }
     Schedule:
       type: object
-      required: [id, habit_id, kind, minute, weekdays, timezone, enabled, revision, next_due_at, next_due_on, snoozed_until]
+      required: [id, habit_id, kind, notes, minute, weekdays, timezone, enabled, revision, next_due_at, next_due_on, snoozed_until]
       properties:
         id: { $ref: '#/components/schemas/Identifier' }
         habit_id:
@@ -568,6 +575,7 @@ components:
             - $ref: '#/components/schemas/Identifier'
             - type: 'null'
         kind: { $ref: '#/components/schemas/ScheduleKind' }
+        notes: { $ref: '#/components/schemas/ScheduleNotes' }
         minute: { $ref: '#/components/schemas/LocalMinute' }
         weekdays: { $ref: '#/components/schemas/Weekdays' }
         timezone: { type: string }
