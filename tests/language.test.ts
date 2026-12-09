@@ -346,4 +346,10 @@ test("AI check-ins only use a shortened habit name when the activity is unique",
   assert.equal((await interpret("I took a 5-minute walk.", daily.id, [daily, reading], 10)).status, "clarify");
   assert.equal((await interpret("I walked for 5-10 minutes.", daily.id, [daily])).status, "clarify");
   assert.equal((await interpret("I took a 5-to-10-minute walk.", daily.id, [daily])).status, "clarify");
+  assert.equal((await interpret("I took a 5-minute-to-10-minute walk.", daily.id, [daily])).status, "clarify");
+
+  const mixedUnits = "I took a 5-kilometer walk in 40 minutes.";
+  assert.equal((await interpret(mixedUnits, daily.id, [daily], 5)).status, "clarify");
+  assert.equal((await interpret(mixedUnits, daily.id, [daily], 40)).status, "events");
+  assert.equal((await interpret("I took a 5-MIN walk.", daily.id, [daily])).status, "events");
 });

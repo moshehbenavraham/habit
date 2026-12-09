@@ -97,7 +97,7 @@ function fractionAmount(part: string) {
   return numerator / denominator;
 }
 
-function statedAmounts(evidence: string) {
+function statedAmounts(evidence: string, unit: string) {
   const text = evidence.replace(/\s+/g, " ").replace(NAMED_DATE, " ");
   const amounts: number[] = [];
   const unsigned = (at: number) => !/\b(?:negative|minus)\s+$/i.test(text.slice(0, at));
@@ -112,8 +112,16 @@ function statedAmounts(evidence: string) {
     end = match.index + match[0].length;
   }
   rest += text.slice(end);
-  // Accept compounds such as 5-minute without taking a number from a date or range.
-  for (const match of rest.matchAll(/(?<![\d.\/-])(?:\d+(?:\.\d+)?|\.\d+)(?![\d.\/]|-(?:to|or)\b|-(?!\p{L}))/giu)) {
+  const units = unitWords(unit);
+  for (const match of rest.matchAll(/(?<![\d.\/-])(?:\d+(?:\.\d+)?|\.\d+)(?![\d.\/])/g)) {
+    const suffix = rest.slice(match.index + match[0].length).toLowerCase();
+    // A hyphenated amount must name the catalog unit and must not begin a joined range.
+    if (suffix.startsWith("-")) {
+      const matchesUnit = /^-\p{L}/u.test(suffix) && units.some((word) =>
+        suffix.startsWith("-" + word) &&
+        !/^(?:[\p{L}\p{M}\p{N}]|-(?:(?:to|or)-)?\d)/u.test(suffix.slice(1 + word.length)));
+      if (!matchesUnit) continue;
+    }
     if (unsigned(match.index)) amounts.push(Number(match[0]));
   }
   for (const match of rest.matchAll(WORD_NUMBER)) {
@@ -152,8 +160,8 @@ function supportsAmount(unit: string, quantity: unknown, evidence: string, answe
   if (unit !== "check-ins" && !hasUnit(support, unit)) return false;
   if (unit === "check-ins" && quantity === 1) return true;
   if (typeof quantity !== "number") return false;
-  const answerAmounts = answer ? statedAmounts(answer) : [];
-  return (answerAmounts.length ? answerAmounts : statedAmounts(support)).includes(quantity);
+  const answerAmounts = answer ? statedAmounts(answer, unit) : [];
+  return (answerAmounts.length ? answerAmounts : statedAmounts(support, unit)).includes(quantity);
 }
 
 const IRREGULAR_FORMS = new Map([
