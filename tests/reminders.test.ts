@@ -4,7 +4,7 @@ import type { TestContext } from "node:test";
 import { localDate } from "../src/domain/calendar.ts";
 import { nextOccurrence, wallMinute } from "../src/domain/scheduling.ts";
 import type { DeliveryResult } from "../src/worker/bot-api.ts";
-import { readOwner, saveHabit, startOwner, validateLog, writeSubmission } from "../src/worker/data.ts";
+import { readHabits, readOwner, saveHabit, startOwner, validateLog, writeSubmission } from "../src/worker/data.ts";
 import worker from "../src/worker/index.ts";
 import { coachingConsent } from "../src/worker/coaching.ts";
 import { languageConsent, queueLanguage } from "../src/worker/language-jobs.ts";
@@ -73,9 +73,7 @@ test("early and concurrent ticks deliver once and reread a completed habit after
   assert.equal(fx.deliveries.length, 0);
   assert.equal(await fx.status(first), null);
   await claimReminders(fx.db, await fx.owner(), due);
-  const { results: habits } = await fx.db.prepare("SELECT id, name, unit, active_from, archived_on FROM habits").all<{
-    id: string; name: string; unit: string; active_from: string; archived_on: string | null;
-  }>();
+  const habits = await readHabits(fx.db, ownerId);
   const event = validateLog(habits, { habitId: read, quantity: 20, date: today, occurredAt: due, timezone }, today);
   await writeSubmission(fx.db, ownerId, "telegram", "complete-before-send", [event], due);
   await Promise.all([fx.tick(due), fx.tick(due)]);

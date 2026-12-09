@@ -106,11 +106,15 @@ function Today({ data, today, mutate, showHabits }: {
 function HabitForm({ habit, goal, close, mutate }: {
   habit?: Habit; goal?: Goal; close: () => void; mutate: Mutate;
 }) {
+  const previousActivities = habit?.activities ?? [];
   return <ActionForm className="card editor" action={async (form) => {
+    const activities = String(form.get("activities") ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const activitiesChanged = activities.join("\n") !== previousActivities.join("\n");
     const weekdays = form.getAll("days").reduce<number>((mask, day) => mask | (1 << Number(day)), 0);
     await mutate(habit ? `habits/${habit.id}` : "habits", habit ? "PUT" : "POST", {
       name: form.get("name"), unit: form.get("unit"), target: Number(form.get("target")),
       period: form.get("period"), weekdays,
+      ...(activitiesChanged && { activities, expectedActivities: habit ? previousActivities : undefined }),
     });
     close();
   }}>
@@ -118,6 +122,11 @@ function HabitForm({ habit, goal, close, mutate }: {
     <label>Name<input name="name" required maxLength={80} defaultValue={habit?.name} /></label>
     <label>Unit<input name="unit" required maxLength={24} defaultValue={habit?.unit}
       readOnly={!!habit} placeholder="minutes, km, or check-ins" /></label>
+    <label>What counts? <span className="muted">(optional)</span>
+      <textarea name="activities" rows={2} defaultValue={previousActivities.join("\n")}
+        aria-describedby="habit-activities-help" placeholder="Walk" />
+    </label>
+    <p className="muted" id="habit-activities-help">List up to eight activities, one per line.</p>
     <div className="form-grid">
       <label>Target<input name="target" type="number" required min="0.001" max="1000000" step="0.001"
         defaultValue={goal ? goal.target_milli / 1000 : 1} /></label>
@@ -351,9 +360,9 @@ function App() {
     try {
       result = await api<Partial<CheckInSaved>>(path, method, body);
     } catch (error) {
-      if (error instanceof ApiError && error.code === "day_changed" && !deleted.current) {
-        appendNotice(error.message);
-        await refresh();
+      if (error instanceof ApiError && !deleted.current) {
+        if (error.code === "day_changed") appendNotice(error.message);
+        if (error.code === "day_changed" || error.code === "activities_changed") await refresh();
       }
       throw error;
     }

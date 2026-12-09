@@ -13,6 +13,7 @@
 - In **History**, use **Week of** to select a week. Choose **Add entry** to backdate a check-in or use **Edit** or **Delete** on an existing entry. In chat, append a date, for example `/log 12.5 Walk @2026-12-06`. Use a date when the habit was active and enter amounts from 0.001 to 1,000,000 with up to three decimal places.
 - A daily target uses the amount credited that day. A weekly target accumulates from the chosen first day of the week. **Today** shows habits scheduled for that day. The streak in **History** counts completed scheduled days, with today's incomplete goal still in progress.
 - Edit the target, scheduled days, or name in **Habits**. Target and weekday changes take effect on the current local date. Create a new habit to change the unit. Archiving ends the habit on the current local date and cancels its reminders. Its past entries remain in **History**.
+- In the habit editor, use **What counts?** to add up to eight activity phrases, one per line. To clear the list, empty the field and save.
 - Changing your timezone updates future scheduling and the interpretation of new check-ins. Previously saved entries keep their credited dates.
 
 ## Schedule reminders and recaps

@@ -4,7 +4,7 @@ import { MAX_REMINDER_NOTES_LENGTH } from "../domain/scheduling.ts";
 import { verifyInitData } from "./auth.ts";
 import { checkInMessage } from "./check-in-feedback.ts";
 import {
-  AFTER_DELETION, archiveHabit, correctLog, InputError, isAfterDeletion, quantityMilli, readHabits, readOwner,
+  AFTER_DELETION, ActivitiesChangedError, archiveHabit, correctLog, InputError, isAfterDeletion, quantityMilli, readHabits, readOwner,
   removeLog, REOPEN_TRACKER, saveHabit, trackerSnapshot, validateLog, writeSubmission,
 } from "./data.ts";
 import { json, jsonObject } from "./http.ts";
@@ -118,9 +118,16 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
   }
 
   if ((method === "POST" && path === "/api/habits") || (method === "PUT" && habitMatch)) {
-    const { name, unit, period, target, weekdays } = await jsonObject(request);
-    const savedId = await saveHabit(env.DB, id, today, { name, unit, period, target, weekdays }, habitMatch?.[1], issuedAt);
-    return json({ id: savedId }, habitMatch ? 200 : 201);
+    const { name, unit, period, target, weekdays, activities, expectedActivities } = await jsonObject(request);
+    try {
+      const savedId = await saveHabit(env.DB, id, today, {
+        name, unit, period, target, weekdays, activities, expectedActivities,
+      }, habitMatch?.[1], issuedAt);
+      return json({ id: savedId }, habitMatch ? 200 : 201);
+    } catch (error) {
+      if (error instanceof ActivitiesChangedError) return json({ code: "activities_changed", error: error.message }, 409);
+      throw error;
+    }
   }
   if (method === "DELETE" && habitMatch) {
     await archiveHabit(env.DB, id, habitMatch[1], today, issuedAt);
