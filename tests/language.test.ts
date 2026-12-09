@@ -111,7 +111,7 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   assert.equal(providerCalls, beforeRecovery);
   assert.equal((await trackerData(db, ownerId)).logs.length, 4);
   assert.equal((await row("7"))?.interpretation, null);
-  assert.match(messages.at(-1)!, /^✅ Logged 1 habit entry/);
+  assert.match(messages.at(-1)!, /^✅ Logged 5 minutes for Walk/);
   assert.doesNotMatch(messages.at(-1)!, /🏆|🎉/u);
 
   // An accepted job from before atomic completion may already have a saved submission.
@@ -125,7 +125,7 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
   const beforeLegacyConfirmation = messages.length;
   await Promise.all([process("12"), process("12")]);
   assert.equal(messages.length, beforeLegacyConfirmation + 1);
-  assert.match(messages.at(-1)!, /^✅ Logged 1 habit entry/);
+  assert.match(messages.at(-1)!, /^✅ Logged 1 minutes for Walk/);
   assert.equal((await trackerData(db, ownerId)).logs.length, 5);
   assert.equal((await row("12"))?.state, "finished");
 

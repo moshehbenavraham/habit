@@ -50,9 +50,12 @@ function habitActivities(value: unknown) {
   const phrases = new Map<string, string>();
   for (const item of value) {
     // Preserve the entered spelling. Normalize the key for comparison and deduplication.
-    const phrase = typeof item === "string" ? item.trim() : item;
+    if (typeof item !== "string" || item.trim().length > 80) {
+      throw new InputError("Enter an activity between 1 and 80 characters.");
+    }
+    const phrase = item.trim();
     const key = label(phrase, "activity", 80).toLowerCase();
-    if (!phrases.has(key)) phrases.set(key, phrase as string);
+    if (!phrases.has(key)) phrases.set(key, phrase);
   }
   return [...phrases].map(([key, phrase]) => ({ key, phrase }));
 }
@@ -252,9 +255,12 @@ export function logInserts(
     event.timezone, event.occurredAt, ownerId, submissionId));
 }
 
+export type SelectedActivity = { unit: string; activity: string | null };
+
 export async function writeSubmission(
   db: D1Database, ownerId: string, source: "telegram" | "dashboard", sourceKey: string,
   events: LogEvent[], now: number, requiresConsent = false, requestAt: number | null = null,
+  selected?: SelectedActivity,
 ): Promise<string[] | null> {
   if (events.length < 1 || events.length > 8) throw new InputError("Log one to eight events at a time.");
   for (const event of events) {
@@ -279,18 +285,27 @@ export async function writeSubmission(
         SELECT 1 FROM json_each(?) AS event
         LEFT JOIN habits h ON h.id = json_extract(event.value, '$.habitId') AND h.owner_id = ?
         WHERE h.id IS NULL OR h.active_from > json_extract(event.value, '$.date')
-          OR h.archived_on <= json_extract(event.value, '$.date')
+          OR h.archived_on <= json_extract(event.value, '$.date') OR (? IS NOT NULL AND h.unit <> ?)
       )
       ON CONFLICT (owner_id, source, source_key) DO NOTHING
       RETURNING (SELECT week_starts_on FROM owners WHERE id = ?) AS week_starts_on
     `).bind(id, ownerId, source, sourceKey, interpretation, now, requestAt, Number(requiresConsent), ownerId,
-      sourceKey, now, interpretation, ownerId, ownerId),
+      sourceKey, now, interpretation, ownerId, selected?.unit ?? null, selected?.unit ?? null, ownerId),
     ...logInserts(db, ownerId, id, events),
     db.prepare("UPDATE submissions SET state = 'complete' WHERE owner_id = ? AND id = ?").bind(ownerId, id),
   ];
+  if (selected?.activity) {
+    const [activity] = habitActivities([selected.activity]);
+    writes.push(db.prepare(`
+      UPDATE habits SET activities = json_insert(activities, '$[#]', json(?))
+      WHERE owner_id = ? AND id = ? AND archived_on IS NULL AND json_array_length(activities) < 8
+        AND NOT EXISTS (SELECT 1 FROM json_each(activities) WHERE json_extract(value, '$.key') = ?)
+        AND EXISTS (SELECT 1 FROM submissions WHERE owner_id = ? AND id = ? AND state = 'complete')
+    `).bind(JSON.stringify(activity), ownerId, events[0].habitId, activity.key, ownerId, id));
+  }
   if (requiresConsent) {
     writes.push(db.prepare(`
-      UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL
+      UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL, choice = NULL
       WHERE owner_id = ? AND update_id = ? AND EXISTS (${eligibleJob})
         AND EXISTS (SELECT 1 FROM submissions
           WHERE owner_id = ? AND source = 'telegram' AND source_key = ? AND state = 'complete')

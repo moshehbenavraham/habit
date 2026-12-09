@@ -30,16 +30,17 @@ async function webhook(origin) {
       throw new Error("A valid TELEGRAM_WEBHOOK_SECRET matching the Worker is required.");
     }
     await telegram("setWebhook", {
-      url, secret_token: secret, allowed_updates: ["message"], drop_pending_updates: false,
+      url, secret_token: secret, allowed_updates: ["message", "callback_query"], drop_pending_updates: false,
     });
     info = await telegram("getWebhookInfo");
   }
   const target = info.url === url ? "matches" : info.url ? "different" : "unset";
-  const messageOnly = info.allowed_updates?.length === 1 && info.allowed_updates[0] === "message";
+  const updatesMatch = info.allowed_updates?.length === 2 &&
+    ["message", "callback_query"].every((type) => info.allowed_updates.includes(type));
   console.log(JSON.stringify({
-    target, messageOnly, pending: info.pending_update_count, lastErrorUnix: info.last_error_date ?? null,
+    target, updatesMatch, pending: info.pending_update_count, lastErrorUnix: info.last_error_date ?? null,
   }));
-  return target === "matches" && messageOnly;
+  return target === "matches" && updatesMatch;
 }
 
 async function menu(origin) {

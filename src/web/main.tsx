@@ -297,7 +297,7 @@ function Settings({ data, mutate }: { data: Dashboard; mutate: Mutate }) {
       await mutate("ai-preferences", "PUT", { aiLogging: form.get("aiLogging") === "on", aiVoice: form.get("aiVoice") === "on" });
     }}>
       <h2>AI logging</h2>
-      <p className="muted">When enabled, Cloudflare Workers AI receives your submitted text or voice, relevant habits and units, and the local date. Voice notes can be up to 30 seconds. Manual check-ins work with AI off.</p>
+      <p className="muted">When enabled, Cloudflare Workers AI receives your submitted text or voice, relevant habits, their units and activity phrases, and the local date. Voice notes can be up to 30 seconds. Manual check-ins work with AI off.</p>
       <label className="checkbox-row">
         <input type="checkbox" name="aiLogging" defaultChecked={data.preferences.aiLogging} /> Interpret text messages
       </label>

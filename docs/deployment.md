@@ -27,13 +27,13 @@ habit_wrangler whoami
    ```
 
 3. Set the bot token and webhook secret with `habit_wrangler secret put TELEGRAM_BOT_TOKEN` and `habit_wrangler secret put TELEGRAM_WEBHOOK_SECRET`. Enter each value at its prompt. Use a fresh webhook secret generated with `openssl rand -hex 32`.
-4. Call Telegram's `getWebhookInfo` to check the existing target. Call `setWebhook` with the deployed HTTPS endpoint, the same secret, and the message update type. Preserve any queued updates during a routine change. The following payload shows the required fields. Substitute your hostname and secret in a private request. [Telegram setWebhook](https://core.telegram.org/bots/api#setwebhook)
+4. Call Telegram's `getWebhookInfo` to check the existing target. Call `setWebhook` with the deployed HTTPS endpoint, the same secret, and the message and callback query update types. Preserve any queued updates during a routine change. The following payload shows the required fields. Substitute your hostname and secret in a private request. [Telegram setWebhook](https://core.telegram.org/bots/api#setwebhook)
 
    ```json
    {
      "url": "https://YOUR-WORKER-HOST/telegram/webhook",
      "secret_token": "YOUR_PRIVATE_WEBHOOK_SECRET",
-     "allowed_updates": ["message"],
+     "allowed_updates": ["message", "callback_query"],
      "drop_pending_updates": false
    }
    ```
@@ -45,7 +45,7 @@ habit_wrangler whoami
 
 1. Record the previous Worker version, Git ref, D1 schema version, and recovery bookmark. Review the release diff and pending migrations. Decide whether the existing Worker can run against the new schema during rollout. Use [the recovery runbook](operations.md#roll-back-a-worker-release) if the schema requires a maintenance window or the update fails.
 2. After Verify passes on the intended revision, apply any reviewed remote migrations, run `npm run build`, and use `habit_wrangler deploy --no-autoconfig`. Use the reviewed production configuration, including pause flags.
-3. Confirm the HTTPS root serves the Mini App, an unauthenticated dashboard request returns `401`, and a `POST` to the webhook without the secret returns `401`. Check Telegram's webhook target, pending update count, and recent delivery errors. Complete a manual check-in in the owner's private chat, verify it in the Mini App, and correct it there.
+3. Confirm the HTTPS root serves the Mini App, an unauthenticated dashboard request returns `401`, and a `POST` to the webhook without the secret returns `401`. Check Telegram's webhook target, pending update count, and recent delivery errors. After deploying the Worker that handles habit buttons, register both update types with the same secret and preserve pending updates. Complete a manual check-in in the owner's private chat, verify it in the Mini App, and correct it there.
 4. When ready for scheduled delivery, set `REMINDER_DELIVERY_PAUSED` back to `"false"` in the target configuration and deploy it. Schedule an incomplete habit and a completed habit for the same test window. Confirm the incomplete one sends and the completed one is skipped. Exercise text, voice, and weekly coaching in an authorized environment if the release changes those features.
 5. Record the deployed Git ref, Worker version, migration state, and observed verification results in the release record. [Historical release evidence](implementation-plan.md#v010-deployment)
 

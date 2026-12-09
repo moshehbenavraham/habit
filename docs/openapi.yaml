@@ -317,7 +317,7 @@ paths:
           application/json:
             schema:
               type: object
-              description: Telegram Update object. Habit processes supported private message updates.
+              description: Telegram Update object. Habit processes supported private messages and habit-choice callbacks from the owner.
               required: [update_id]
               properties:
                 update_id: { type: integer, minimum: 0 }
@@ -329,6 +329,13 @@ paths:
                     chat: { type: object }
                     text: { type: string }
                     voice: { type: object }
+                callback_query:
+                  type: object
+                  properties:
+                    id: { type: string }
+                    from: { type: object }
+                    message: { type: object }
+                    data: { type: string }
       responses:
         '200':
           description: Acknowledgment or inline Telegram Bot API response
@@ -345,6 +352,12 @@ paths:
                     properties:
                       method: { type: string, const: sendMessage }
                       chat_id: { type: string }
+                      text: { type: string }
+                  - type: object
+                    required: [method, callback_query_id, text]
+                    properties:
+                      method: { type: string, const: answerCallbackQuery }
+                      callback_query_id: { type: string }
                       text: { type: string }
         '400': { $ref: '#/components/responses/Invalid' }
         '401': { $ref: '#/components/responses/Unauthorized', description: Missing or incorrect webhook secret }
