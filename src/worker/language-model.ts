@@ -113,13 +113,13 @@ function statedAmounts(evidence: string, unit: string) {
   }
   rest += text.slice(end);
   const units = unitWords(unit);
-  for (const match of rest.matchAll(/(?<![\d.\/-])(?:\d+(?:\.\d+)?|\.\d+)(?![\d.\/])/g)) {
+  for (const match of rest.matchAll(/(?<![\d.\/\u2010-\u2015-])(?:\d+(?:\.\d+)?|\.\d+)(?![\d.\/\u2010-\u2015])/g)) {
     const suffix = rest.slice(match.index + match[0].length).toLowerCase();
     // A hyphenated amount must name the catalog unit and must not begin a joined range.
     if (suffix.startsWith("-")) {
       const matchesUnit = /^-\p{L}/u.test(suffix) && units.some((word) =>
         suffix.startsWith("-" + word) &&
-        !/^(?:[\p{L}\p{M}\p{N}]|-(?:(?:to|or)-)?\d)/u.test(suffix.slice(1 + word.length)));
+        !/^(?:[\p{L}\p{M}\p{N}]|[\u2010-\u2015-](?:[a-z]+-)?\d)/u.test(suffix.slice(1 + word.length)));
       if (!matchesUnit) continue;
     }
     if (unsigned(match.index)) amounts.push(Number(match[0]));
