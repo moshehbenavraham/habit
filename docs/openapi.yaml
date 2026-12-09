@@ -107,9 +107,19 @@ paths:
         schema: { $ref: '#/components/schemas/Identifier' }
     put:
       operationId: updateHabit
-      summary: Rename a habit or change its goal
-      description: Keep the existing unit. The goal change takes effect on the owner's current local date.
-      requestBody: { $ref: '#/components/requestBodies/Habit' }
+      summary: Rename a habit or change its goal or activities
+      description: >
+        Keep the existing unit. The goal change takes effect on the owner's current local date.
+        When activities is present, expectedActivities is required. A stale activity list returns 409 with code activities_changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/requestBodies/Habit/content/application~1json/schema'
+                - dependentRequired:
+                    activities: [expectedActivities]
       responses:
         '200': { $ref: '#/components/responses/Identifier' }
         '400': { $ref: '#/components/responses/Invalid' }

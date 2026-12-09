@@ -2,7 +2,7 @@
 
 The React Mini App uses a same-origin JSON API. The [OpenAPI specification](openapi.yaml) defines the requests, responses, and payload fields for that API and the Telegram webhook.
 
-Habit requests accept an optional list of up to eight activity phrases, each up to 80 characters. Omission preserves the stored list and an empty list clears it. Send the list read from the dashboard as expectedActivities when editing activities to detect overlapping changes. Dashboard and export habits include the list.
+Habit requests accept an optional list of up to eight activity phrases, each up to 80 characters. Omission preserves the stored list and an empty list clears it. When updating activities, include the list read from the dashboard as `expectedActivities`. If the list has changed since that read, the API returns 409 with code `activities_changed` and saves none of the edit. Dashboard and export habits include the list.
 
 ## Mini App authentication
 

@@ -169,7 +169,7 @@ test("recoverable AI receipts handle ambiguity, expiry, consent, and duplicate p
 });
 
 test("model validation matches words and digits to the amount and rejects unstated backdates", async () => {
-  const habit = { id: "walk", name: "Walk", unit: "minutes", active_from: "2026-12-01", archived_on: null };
+  const habit = { id: "walk", name: "Walk", unit: "minutes", active_from: "2026-12-01", archived_on: null, activities: [] };
   const candidate = { habitId: habit.id, quantity: 25.5, unit: habit.unit, date: "2026-12-07",
     evidence: "walked twenty-five point five minutes" };
   const interpret = (text: string, event: typeof candidate, answer: string | null = null) => interpretLog({
@@ -205,7 +205,7 @@ test("model validation matches words and digits to the amount and rejects unstat
 });
 
 test("explicit month dates are accepted without treating the date as an amount", async () => {
-  const habit = { id: "walk", name: "Walk", unit: "minutes", active_from: "2025-01-01", archived_on: null };
+  const habit = { id: "walk", name: "Walk", unit: "minutes", active_from: "2025-01-01", archived_on: null, activities: [] };
   const interpret = (text: string, date: string, quantity: number, answer: string | null = null, originalAt = now) =>
     interpretLog({ run: async () => ({
       choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
@@ -222,7 +222,7 @@ test("explicit month dates are accepted without treating the date as an amount",
 });
 
 test("a clarification applies to the only incomplete event in a multi-event check-in", async () => {
-  const base = { active_from: "2026-12-01", archived_on: null };
+  const base = { active_from: "2026-12-01", archived_on: null, activities: [] };
   const habits = [
     { ...base, id: "walk", name: "Walk", unit: "minutes" },
     { ...base, id: "stretch", name: "Stretch", unit: "check-ins" },
@@ -244,7 +244,7 @@ test("a clarification applies to the only incomplete event in a multi-event chec
 });
 
 test("a repeated AI candidate needs separate evidence for each check-in", async () => {
-  const habit = { id: "walk", name: "Walk", unit: "minutes", active_from: "2026-12-01", archived_on: null };
+  const habit = { id: "walk", name: "Walk", unit: "minutes", active_from: "2026-12-01", archived_on: null, activities: [] };
   const evidence = "walked 20 minutes";
   const candidate = { habitId: habit.id, quantity: 20, unit: habit.unit, date: "2026-12-07", evidence };
   let candidates = [candidate, candidate];
@@ -273,7 +273,7 @@ test("a repeated AI candidate needs separate evidence for each check-in", async 
 
 
 test("AI evidence identifies every credited habit, including habits sharing an amount", async () => {
-  const habit = { unit: "minutes", active_from: "2026-12-01", archived_on: null };
+  const habit = { unit: "minutes", active_from: "2026-12-01", archived_on: null, activities: [] };
   const habits = [{ ...habit, id: "walk", name: "Walk" }, { ...habit, id: "read", name: "Read" }];
   const interpret = (text: string, candidates: [string, string][]) => interpretLog({
     run: async () => ({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
@@ -306,7 +306,7 @@ test("AI check-in evidence accepts common irregular past-tense habit names", asy
     ["Wake up", "I woke up", "check-ins", 1],
   ] as const;
   const results = await Promise.all(examples.map(async ([name, text, unit, quantity]) => {
-    const habit = { id: name, name, unit, active_from: "2026-12-01", archived_on: null };
+    const habit = { id: name, name, unit, active_from: "2026-12-01", archived_on: null, activities: [] };
     return interpretLog({
       run: async () => ({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
         status: "events", events: [{ habitId: habit.id, unit, quantity, date: "2026-12-07", evidence: text }],
@@ -320,7 +320,7 @@ test("AI check-in evidence accepts common irregular past-tense habit names", asy
 });
 
 test("AI check-ins only use a shortened habit name when the activity is unique", async () => {
-  const base = { unit: "minutes", active_from: "2026-12-01", archived_on: null };
+  const base = { unit: "minutes", active_from: "2026-12-01", archived_on: null, activities: [] };
   const daily = { ...base, id: "daily", name: "Daily Walk" };
   const weekly = { ...base, id: "weekly", name: "Weekly Walk" };
   const evening = { ...base, id: "evening", name: "Evening Walk" };
