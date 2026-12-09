@@ -5,8 +5,12 @@ export type DeliveryResult =
   | { status: "limited"; retryAfter: number }
   | { status: "blocked" | "failed" | "uncertain" };
 
-export function sendTelegram(token: string, chatId: string, text: string): Promise<DeliveryResult> {
-  return sendTelegramRequest(token, chatId, "sendMessage", { text });
+export type InlineKeyboard = { text: string; callback_data: string }[][];
+
+export function sendTelegram(token: string, chatId: string, text: string, keyboard?: InlineKeyboard): Promise<DeliveryResult> {
+  return sendTelegramRequest(token, chatId, "sendMessage", {
+    text, ...(keyboard && { reply_markup: { inline_keyboard: keyboard } }),
+  });
 }
 
 export function sendTelegramReminder(token: string, chatId: string, text: string): Promise<DeliveryResult> {

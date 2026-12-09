@@ -161,9 +161,9 @@ export async function dashboardApi(request: Request, env: Env, path: string, now
     const event = validateLog(habits, {
       habitId, quantity, date: creditedOn, timezone: owner.timezone, occurredAt: creditedOn === today ? now : null,
     }, today);
-    const milestones = await writeSubmission(env.DB, id, "dashboard", operationId, [event], now, false, issuedAt);
-    if (milestones) {
-      return json({ saved: true, message: checkInMessage("Check-in saved.", milestones) } satisfies CheckInSaved, 201);
+    const submission = await writeSubmission(env.DB, id, "dashboard", operationId, [event], now, false, issuedAt);
+    if (submission) {
+      return json({ saved: true, message: checkInMessage("Check-in saved.", submission.milestones) } satisfies CheckInSaved, 201);
     }
     if (!await isAfterDeletion(env.DB, issuedAt)) return reopen();
     return (await savedOperation(env.DB, id, operationId, habitId, quantity, receiptDate, issuedAt)) ??

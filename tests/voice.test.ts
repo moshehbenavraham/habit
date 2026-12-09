@@ -99,10 +99,10 @@ test("a voice receipt records the same event as typed input and purges its audio
   await queueLanguage(db, ownerId, "71", transcript, timezone, now, now);
   await processLanguage(env, ownerId, "71", now, deliver, readVoice);
   assert.equal(voiceCalls, 1);
-  assert.match(messages[0], /^✅ Logged 1 habit entry/);
+  assert.match(messages[0], /^✅ Logged 5 minutes for Daily Walk/);
   assert.match(messages[0], /🏆 Daily Walk complete for 2026-12-06/);
   assert.match(messages[0], /🎉 You did it!/);
-  assert.match(messages[1], /^✅ Logged 1 habit entry/);
+  assert.match(messages[1], /^✅ Logged 5 minutes for Daily Walk/);
   assert.doesNotMatch(messages[1], /🏆|🎉/u);
   const { logs } = await trackerData(db, ownerId);
   assert.equal(logs.length, 2);

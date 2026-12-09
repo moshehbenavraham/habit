@@ -28,9 +28,11 @@ If the clock skips a scheduled minute during a daylight-saving change, the track
 
 ## Choose AI features
 
-- In **Settings → AI logging**, enable **Interpret text messages** to send something like “I walked for 12 minutes today.” Use the habit name and its unit and include the date when needed. Plain-text check-ins accept up to 800 characters.
+- In **Settings → AI logging**, enable **Interpret text messages** to send something like “I walked for 12 minutes today.” Use the activity or habit name and its unit and include the date when needed. Plain-text check-ins accept up to 800 characters.
 - Enable **Also transcribe voice notes** to log a voice note up to 30 seconds and 256 KiB. Voice uses the text-logging setting as well.
 - If the bot asks one follow-up, reply with `/clarify <entry number> <answer>` using the number it gives you. Check **History** before submitting the same activity manually after a slow or interrupted response.
+- In the habit editor, **What counts?** links activity phrases such as “walk” to a habit with any name. Add one phrase per line.
+- When Telegram asks where to log a check-in, tap the habit name to log once. **Log + remember** also adds the displayed activity to **What counts?**. To select a habit outside the buttons, follow the prompt and reply with its full name. Review the saved amount in **Today** or **History**.
 - **Settings → Weekly coaching** optionally adds an AI tip to scheduled weekly recaps. Manual commands, Mini App entry, and the scheduled recap work with AI off.
 
 ## Export or delete your data

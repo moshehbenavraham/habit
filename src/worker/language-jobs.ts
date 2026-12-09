@@ -1,12 +1,16 @@
+import { localDate } from "../domain/calendar.ts";
+import { activeOn } from "../domain/habits.ts";
 import { withDeadline } from "./ai-timeout.ts";
 import { record } from "./http.ts";
 import { sendTelegram } from "./bot-api.ts";
+import type { InlineKeyboard } from "./bot-api.ts";
 import { checkInMessage } from "./check-in-feedback.ts";
 import { transcribeVoice } from "./voice.ts";
-import { AFTER_DELETION, InputError, readHabits, readOwner, requireCurrentSession, writeSubmission } from "./data.ts";
-import type { LogEvent } from "./data.ts";
+import { activityEntry, AFTER_DELETION, InputError, readHabits, readOwner, requireCurrentSession, validateLog, writeSubmission } from "./data.ts";
+import type { LogEvent, SelectedActivity } from "./data.ts";
 import type { Env } from "./index.ts";
-import { INPUT_LIMIT, interpretLog } from "./language-model.ts";
+import { INPUT_LIMIT, interpretLog, unitWords } from "./language-model.ts";
+import type { HabitChoice } from "./language-model.ts";
 
 const RETENTION_MS = 30 * 60_000;
 const LEASE_MS = 90_000;
@@ -27,7 +31,12 @@ interface Job {
   attempts: number;
   available_at: number;
   interpretation: string | null;
+  choice: string | null;
+  expires_at: number;
 }
+
+type AcceptedChoice = { event: LogEvent; selected: SelectedActivity };
+type Notify = (message: string, keyboard?: InlineKeyboard) => ReturnType<typeof sendTelegram>;
 
 export async function languageConsent(
   db: D1Database, ownerId: string, enabled: unknown, voice?: unknown, issuedAt: number | null = null,
@@ -42,7 +51,7 @@ export async function languageConsent(
       WHERE id = ? AND ${AFTER_DELETION}
     `).bind(Number(enabled), Number(enabled), voiceEnabled, ownerId, issuedAt),
     db.prepare(`
-      UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL
+      UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL, choice = NULL
       WHERE owner_id = ? AND state <> 'finished' AND (? = 0 OR (uses_voice = 1 AND ? = 0)) AND ${AFTER_DELETION}
     `).bind(ownerId, Number(enabled), voiceEnabled, issuedAt),
   ]);
@@ -72,36 +81,92 @@ export async function answerLanguage(
   const result = await db.prepare(`
     UPDATE language_jobs SET answer = ?, answer_id = ?, attempts = 0, state = 'pending', available_at = ?,
       interpretation = NULL
-    WHERE owner_id = ? AND update_id = ? AND state = 'clarify' AND answer_id IS NULL AND expires_at > ?
+    WHERE owner_id = ? AND update_id = ? AND state = 'clarify' AND choice IS NULL AND answer_id IS NULL AND expires_at > ?
       AND EXISTS (SELECT 1 FROM owners WHERE id = ? AND ai_logging = 1)
       AND NOT EXISTS (SELECT 1 FROM language_jobs WHERE owner_id = ? AND answer_id = ?) AND ${AFTER_DELETION}
   `).bind(answer, answerId, now, ownerId, updateId, now, ownerId, ownerId, answerId, sentAt).run();
   return result.meta.changes === 1;
 }
 
+export async function selectHabit(
+  db: D1Database, ownerId: string, jobId: string, answerId: string,
+  selection: string | { index: number; remember: boolean }, now: number, sentAt: number,
+) {
+  const job = await db.prepare("SELECT * FROM language_jobs WHERE owner_id = ? AND update_id = ?")
+    .bind(ownerId, jobId).first<Job>();
+  if (!job || job.state !== "clarify" || job.expires_at <= now) return "closed";
+  if (!job.choice) return "no_choice";
+
+  const choice = JSON.parse(job.choice) as HabitChoice;
+  const remember = typeof selection !== "string" && selection.remember;
+  if (remember && !choice.activity) return "unavailable";
+  const options = (await readHabits(db, ownerId)).filter((habit) =>
+    activeOn(habit, choice.date) && unitWords(habit.unit.toLowerCase()).includes(choice.unit));
+  const matching = typeof selection === "string"
+    ? options.filter((habit) => habit.name.toLowerCase() === selection.normalize("NFKC").toLowerCase())
+    : options.filter((habit) => habit.id === choice.habitIds[selection.index]);
+  if (matching.length !== 1) return "unavailable";
+  const [habit] = matching;
+  const event = validateLog(options, {
+    habitId: habit.id, quantity: choice.quantityMilli / 1000, date: choice.date, timezone: job.timezone,
+    occurredAt: choice.date === localDate(job.original_at, job.timezone) ? job.original_at : null,
+  }, localDate(now, job.timezone));
+  const selected = { unit: habit.unit, activity: remember ? choice.activity : null };
+  const accepted: AcceptedChoice = { event, selected };
+  const result = await db.prepare(`
+    UPDATE language_jobs SET state = 'accepted', interpretation = ?, choice = NULL, text = NULL, answer = NULL,
+      answer_id = ?, available_at = ?
+    WHERE owner_id = ? AND update_id = ? AND state = 'clarify' AND choice = ? AND expires_at > ?
+      AND answer_id IS NULL AND ${AFTER_DELETION}
+      AND EXISTS (SELECT 1 FROM owners WHERE id = ? AND ai_logging = 1
+        AND (language_jobs.uses_voice = 0 OR ai_voice = 1))
+      AND NOT EXISTS (SELECT 1 FROM language_jobs WHERE owner_id = ? AND answer_id = ?)
+  `).bind(JSON.stringify(accepted), answerId, now, ownerId, jobId, job.choice, now, sentAt, ownerId, ownerId, answerId).run();
+  return result.meta.changes === 1 ? "accepted" : "closed";
+}
+
 async function closeJob(db: D1Database, job: Job) {
   const result = await db.prepare(`
-    UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL
+    UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL, choice = NULL
     WHERE owner_id = ? AND update_id = ? AND state = ? AND available_at = ?
   `).bind(job.owner_id, job.update_id, job.state, job.available_at).run();
   return result.meta.changes === 1;
 }
 
 async function deliverClarification(
-  db: D1Database, job: Job, now: number, notify: (message: string) => ReturnType<typeof sendTelegram>,
+  db: D1Database, job: Job, now: number, notify: Notify,
 ) {
   if (!job.interpretation) return;
   const question = record(JSON.parse(job.interpretation))?.question;
   if (typeof question !== "string") return;
+  const started = Date.now();
+  let keyboard: InlineKeyboard | undefined;
+  let guidance = "Reply with /clarify " + job.update_id + " followed by your answer.";
+  if (job.choice) {
+    const choice = JSON.parse(job.choice) as HabitChoice;
+    const habits = await readHabits(db, job.owner_id);
+    keyboard = choice.habitIds.flatMap((id, index) => {
+      const habit = habits.find((entry) => entry.id === id && activeOn(entry, choice.date));
+      if (!habit) return [];
+      const data = "habit:" + job.update_id + ":" + index + ":";
+      const row = [{ text: habit.name, callback_data: data + "0" }];
+      if (choice.activity) row.push({ text: "Log + remember", callback_data: data + "1" });
+      return [row];
+    });
+    guidance = "Tap a habit to log once." + (choice.activity
+      ? " Log + remember also saves “" + choice.activity + "” for that habit." : "") +
+      "\nFor another habit, reply with /clarify " + job.update_id + " followed by its full name.";
+  }
   const claimed = await db.prepare(`
     UPDATE language_jobs SET interpretation = NULL, available_at = expires_at, attempts = attempts + 1
     WHERE owner_id = ? AND update_id = ? AND state = 'clarify' AND available_at = ? AND interpretation IS NOT NULL
-      AND EXISTS (SELECT 1 FROM owners WHERE id = ? AND ai_logging = 1)
-  `).bind(job.owner_id, job.update_id, job.available_at, job.owner_id).run();
+      AND expires_at > ?
+      AND EXISTS (SELECT 1 FROM owners WHERE id = ? AND ai_logging = 1
+        AND (language_jobs.uses_voice = 0 OR ai_voice = 1))
+  `).bind(job.owner_id, job.update_id, job.available_at, now + Math.max(0, Date.now() - started), job.owner_id).run();
   if (claimed.meta.changes !== 1) return;
 
-  const started = Date.now();
-  const delivery = await notify(`${question}\nReply with /clarify ${job.update_id} followed by your answer.\n${MANUAL}`);
+  const delivery = await notify([question, guidance, MANUAL].join("\n"), keyboard?.length ? keyboard : undefined);
   if (job.attempts + 1 >= MAX_TRIES || (delivery.status !== "limited" && delivery.status !== "failed")) return;
   const delay = delivery.status === "limited" ? delivery.retryAfter * 1000 : 60_000;
   const retryAt = now + Math.max(0, Date.now() - started) + delay;
@@ -124,7 +189,7 @@ export async function processLanguage(
   if (!owner?.ai_logging || !owner.chat_id || !env.TELEGRAM_BOT_TOKEN) return;
   const token = env.TELEGRAM_BOT_TOKEN;
   const chatId = owner.chat_id;
-  const notify = (message: string) => deliver(token, chatId, message);
+  const notify: Notify = (message, keyboard) => deliver(token, chatId, message, keyboard);
   if (job?.state === "clarify") return deliverClarification(db, job, now, notify);
 
   if (!job) {
@@ -195,10 +260,11 @@ export async function processLanguage(
     }
     if (result.status === "clarify") {
       const pending = await db.prepare(`
-        UPDATE language_jobs SET state = 'clarify', interpretation = ?, available_at = ?, attempts = 0
+        UPDATE language_jobs SET state = 'clarify', interpretation = ?, choice = ?, available_at = ?, attempts = 0
         WHERE owner_id = ? AND update_id = ? AND state = 'working' AND available_at = ? AND expires_at > ?
         RETURNING *
-      `).bind(JSON.stringify({ question: result.question }), now, ownerId, updateId, job.available_at, now).first<Job>();
+      `).bind(JSON.stringify({ question: result.question }), result.choice ? JSON.stringify(result.choice) : null,
+        now, ownerId, updateId, job.available_at, now).first<Job>();
       if (pending) await deliverClarification(db, pending, now + Math.max(0, Date.now() - started), notify);
       return;
     }
@@ -212,12 +278,25 @@ export async function processLanguage(
   }
   if (!job?.interpretation) return;
 
-  const events = JSON.parse(job.interpretation) as LogEvent[];
+  const accepted = JSON.parse(job.interpretation) as LogEvent[] | AcceptedChoice;
+  const events = Array.isArray(accepted) ? accepted : [accepted.event];
+  const selected = Array.isArray(accepted) ? undefined : accepted.selected;
   try {
-    const milestones = await writeSubmission(db, ownerId, "telegram", updateId, events, now, true);
-    if (milestones) {
-      const entryLabel = events.length === 1 ? "entry" : "entries";
-      await notify(checkInMessage(`Logged ${events.length} habit ${entryLabel}. Open the Tracker to review or correct them.`, milestones));
+    const submission = await writeSubmission(db, ownerId, "telegram", updateId, events, now, true, null, selected);
+    if (submission) {
+      const { habit, milestones } = submission;
+      const [first] = events;
+      const date = first.date !== localDate(now, first.timezone) ? " on " + first.date : "";
+      let message = habit ? "Logged " + first.quantityMilli / 1000 + " " + habit.unit + " for " + habit.name + date + "."
+        : "Logged " + events.length + (events.length === 1 ? " habit entry." : " habit entries.");
+      if (selected?.activity) {
+        const phrase = selected.activity;
+        const { key } = activityEntry(phrase);
+        const remembered = habit?.archived_on === null &&
+          habit.activities.some((activity) => activityEntry(activity).key === key);
+        message += remembered ? " I’ll remember “" + phrase + "”." : " The activity phrase could not be saved.";
+      }
+      await notify(checkInMessage(message + " Open the Tracker to review or correct the entry.", milestones));
     }
   } catch (error) {
     if (!(error instanceof InputError)) throw error;
@@ -230,7 +309,7 @@ export async function recoverLanguage(env: Env, now: number, deliver = sendTeleg
   if (!ownerId) return false;
   const [expired, ready] = await env.DB.batch<{ update_id: string }>([
     env.DB.prepare(`
-      UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL
+      UPDATE language_jobs SET state = 'finished', text = NULL, answer = NULL, voice_file_id = NULL, interpretation = NULL, choice = NULL
       WHERE owner_id = ? AND state <> 'finished' AND expires_at <= ?
     `).bind(ownerId, now),
     env.DB.prepare(`
