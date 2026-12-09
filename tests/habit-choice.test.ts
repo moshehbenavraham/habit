@@ -5,7 +5,7 @@ import { progressOn } from "../src/domain/habits.ts";
 import { dashboardApi } from "../src/worker/api.ts";
 import { archiveHabit, readHabits, saveHabit, startOwner, trackerData } from "../src/worker/data.ts";
 import type { Env } from "../src/worker/index.ts";
-import { languageConsent, recoverLanguage, selectHabit } from "../src/worker/language-jobs.ts";
+import { languageConsent, processLanguage, queueLanguage, recoverLanguage, selectHabit } from "../src/worker/language-jobs.ts";
 import { saveClockPreferences } from "../src/worker/schedules.ts";
 import { telegramWebhook } from "../src/worker/telegram.ts";
 import { VOICE_MODEL } from "../src/worker/voice.ts";
@@ -111,10 +111,10 @@ test("voice choices save once, learn explicitly, then match typed activity for a
   await saveHabit(fx.db, ownerId, day, { ...fx.spec, name: "Clear My Head" }, fx.habit);
   await fx.text(30);
   assert.match(fx.sent.at(-1)!.text, /Logged 5 minutes for Clear My Head/);
-  await saveHabit(fx.db, ownerId, day, { ...fx.spec, name: "Outdoors", activities: ["walk"] }, fx.fallback);
+  await saveHabit(fx.db, ownerId, day, { ...fx.spec, name: "Outdoors", activities: ["walk"], expectedActivities: [] }, fx.fallback);
   await fx.text(31);
   assert.ok(fx.button("Clear My Head") && fx.button("Outdoors"));
-  await saveHabit(fx.db, ownerId, day, { ...fx.spec, name: "Clear My Head", activities: [] }, fx.habit);
+  await saveHabit(fx.db, ownerId, day, { ...fx.spec, name: "Clear My Head", activities: [], expectedActivities: ["walk"] }, fx.habit);
   await fx.text(32);
   assert.match(fx.sent.at(-1)!.text, /Logged 5 minutes for Outdoors/);
 });
@@ -157,4 +157,63 @@ test("stale, invalid and competing habit choices cannot save or learn twice", as
   await fx.tap(31, deleted);
   assert.equal((await trackerData(fx.db, ownerId)).logs.length, 0);
   assert.deepEqual(await readHabits(fx.db, ownerId), []);
+});
+
+test("a choice prompt survives a catalog read failure before delivery", async (t) => {
+  const fx = await setup(t);
+  const updateId = "60";
+  assert.equal(await queueLanguage(fx.db, ownerId, updateId, typedText, timezone, now, now), true);
+  let catalogReads = 0;
+  const db = {
+    prepare(sql: string) {
+      if (/\bFROM\s+habits\b/i.test(sql) && ++catalogReads === 2) {
+        throw new Error("Synthetic catalog read failure");
+      }
+      return fx.db.prepare(sql);
+    },
+    batch: fx.db.batch.bind(fx.db),
+  } as unknown as D1Database;
+  await assert.rejects(processLanguage({ ...fx.env, DB: db }, ownerId, updateId, now), /Synthetic catalog read failure/);
+  assert.equal(fx.sent.length, 0);
+  const stored = await fx.db.prepare("SELECT interpretation, choice FROM language_jobs WHERE update_id = ?")
+    .bind(updateId).first();
+  assert.ok(stored?.interpretation && stored.choice);
+  const calls = fx.calls();
+  assert.equal(await recoverLanguage(fx.env, now + 60_000), true);
+  assert.equal(fx.calls(), calls);
+  assert.ok(fx.button("Outdoors"));
+});
+
+test("migration 0009 keeps a pending confirmation from 0008 recoverable", async (t) => {
+  const db = await testDatabase(t, async (legacy, filename) => {
+    if (filename !== "0008_habit_activities.sql") return;
+    await startOwner(legacy, ownerId, ownerId, now - 1000);
+    await saveClockPreferences(legacy, ownerId, timezone, 1, now);
+    await legacy.prepare("UPDATE owners SET ai_logging = 1 WHERE id = ?").bind(ownerId).run();
+    const habitId = await saveHabit(legacy, ownerId, day, {
+      name: "Outdoors", unit: "minutes", period: "day", target: 5, weekdays: 127, activities: ["Walk"],
+    });
+    await legacy.prepare(`
+      INSERT INTO language_jobs (owner_id, update_id, original_at, timezone, state, available_at, expires_at, interpretation)
+      VALUES (?, '71', ?, ?, 'accepted', ?, ?, ?)
+    `).bind(ownerId, now, timezone, now, now + 60_000, JSON.stringify([
+      { habitId, quantityMilli: 5000, date: day, timezone, occurredAt: now },
+    ])).run();
+  });
+  const before = await db.prepare("SELECT choice FROM language_jobs WHERE update_id = '71'").first();
+  assert.deepEqual(before, { choice: null });
+  const messages: string[] = [];
+  const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token } as Env;
+  const deliver = async (_token: string, _chat: string, message: string) => {
+    messages.push(message);
+    return { status: "sent" as const, messageId: 1 };
+  };
+  assert.equal(await recoverLanguage(env, now, deliver), true);
+  assert.equal(await recoverLanguage(env, now, deliver), false);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /Logged 5 minutes for Outdoors/);
+  const { habits, logs } = await trackerData(db, ownerId);
+  assert.deepEqual(habits[0].activities, ["Walk"]);
+  assert.equal(logs[0].quantity_milli, 5000);
+  assert.equal(logs[0].credited_on, day);
 });

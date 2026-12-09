@@ -1,7 +1,7 @@
 import { addDays, isLocalDate, localDate } from "../domain/calendar.ts";
 import { activeOn } from "../domain/habits.ts";
 import type { Habit } from "../domain/habits.ts";
-import { InputError, quantityMilli, validateLog } from "./data.ts";
+import { activityEntry, InputError, quantityMilli, validateLog } from "./data.ts";
 import type { LogEvent } from "./data.ts";
 import { record } from "./http.ts";
 
@@ -230,7 +230,7 @@ function matchesTitle(text: string, title: string) {
 function matchesHabit(text: string, habit: Habit, activeHabits: Habit[]) {
   if (matchesTitle(text, habit.name)) return true;
   const tokens = words(text);
-  if (habit.activities?.some((phrase) => {
+  if (habit.activities.some((phrase) => {
     const activity = words(phrase);
     return activity.length > 0 && containsHabitName(tokens, activity, sameActivityWord);
   })) return true;
@@ -243,15 +243,20 @@ function matchesHabit(text: string, habit: Habit, activeHabits: Habit[]) {
 
 function matchingHabits(text: string, habits: Habit[], activity?: string) {
   const textWords = words(text);
+  const leadingLabel = text.split(/[:：]/, 2);
   const exact = habits.filter(({ name }) => {
     const title = words(name);
     if (!title.length) return text.includes(name);
-    return title.length > 1 && containsHabitName(textWords, title, (word, token) => word === token);
+    if (title.length > 1) return containsHabitName(textWords, title, (word, token) => word === token);
+    // A single activity word alone can match multiple habits. A label or naming cue distinguishes a title.
+    if (leadingLabel.length > 1 && words(leadingLabel[0]).join(" ") === title[0]) return true;
+    return textWords.some((word, index) => word === title[0] && /^(?:for|under|habit)$/.test(textWords[index - 1] ?? ""));
   });
-  if (exact.length === 1) return exact;
+  if (exact.length) return exact;
   return habits.filter((habit) => matchesHabit(activity ?? text, habit, habits));
 }
 
+const PLANNED = /\b(?:going to|plan(?:ned)? to|intend(?:ed)? to|(?:i|we)(?:['’]ll|\s+will))\b/i;
 const AMOUNT_WORDS = new Set([...VALUES.keys(), "a", "an", "and", "point", "of", "half", "halves", "quarter", "quarters"]);
 
 function amountOnly(evidence: string, unit: string) {
@@ -299,8 +304,15 @@ function offerHabitChoice(
     if (error instanceof InputError) return { status: "clarify", question: error.message };
     throw error;
   }
-  const phrase = activity.length <= 80 && words(activity).length <= 5 && !statedAmounts(activity).length && !amountOnly(activity, unit) &&
-    !/[^\p{L}\p{M} '-]|\b(?:today|yesterday|tomorrow|last|this)\b/iu.test(activity) ? activity : null;
+  let phrase: string | null = null;
+  if (words(activity).length <= 5 && !statedAmounts(activity, unit).length && !amountOnly(activity, unit) &&
+    !/[^\p{L}\p{M} '-]|\b(?:today|yesterday|tomorrow|last|this)\b/iu.test(activity)) {
+    try {
+      phrase = activityEntry(activity).phrase;
+    } catch (error) {
+      if (!(error instanceof InputError)) throw error;
+    }
+  }
   const rank = (habit: Habit) => matched.includes(habit) ? 0 : habit.id === candidate.habitId ? 1 : 2;
   const habitIds = eligible.sort((left, right) => rank(left) - rank(right)).slice(0, 4).map(({ id }) => id);
   return {
@@ -338,7 +350,7 @@ export async function interpretLog(
       { role: "system", content: SYSTEM },
       { role: "user", content: JSON.stringify({
         text: input.text, answer: input.answer, originalDate, yesterday,
-        habits: relevant.map(({ id, name, unit, activities }) => ({ id, name, unit, activities: activities ?? [] })),
+        habits: relevant.map(({ id, name, unit, activities }) => ({ id, name, unit, activities })),
       }) },
     ],
     temperature: 0,
@@ -355,6 +367,9 @@ export async function interpretLog(
   if (result.status !== "events" || !result.events.length) throw new Error("model_output");
 
   const confirmation = input.answer ?? input.text;
+  if (PLANNED.test(confirmation)) {
+    return { status: "clarify", question: "Please confirm what you already completed." };
+  }
   if (/\b(?:didn['’]t|did not|never|not|haven['’]t|have not)\b/i.test(confirmation)) {
     return { status: "clarify", question: "Please confirm which habits you completed and their amounts." };
   }
@@ -371,6 +386,9 @@ export async function interpretLog(
     if (typeof clause !== "string" || !clause.trim() || ![input.text, input.answer].some((text) => text?.includes(clause))) {
       return { status: "clarify", question: "What did you complete and how much?" };
     }
+    if (input.answer && PLANNED.test(clause)) {
+      return { status: "clarify", question: "Please confirm what you already completed." };
+    }
     const single = result.events.length === 1;
     const activeHabits = relevant.filter((entry) => activeOn(entry, date));
     const proposed = typeof candidate.activity === "string" ? candidate.activity.trim() : "";
@@ -385,23 +403,20 @@ export async function interpretLog(
     const matching = habit && matched.some(({ id }) => id === habit.id);
     // Legacy multi-event responses can share a clause that names multiple distinct habits.
     const resolved = matching && (matched.length === 1 || (!single && !activity &&
-      matched.every((entry) => !entry.activities?.length)));
+      matched.every((entry) => !entry.activities.length)));
     if (!resolved) {
       const identified = matchingHabits(input.text, activeHabits);
       const answerAmount = input.answer?.includes(clause);
       const continuation = habit && identified.length === 1 && identified[0].id === habit.id &&
         amountOnly(clause, statedUnit) && (answerAmount || continuedAmount(input.text, clause));
       if (!continuation) {
-        if (single && !input.answer && activity &&
-          !/\b(?:plan(?:ned)? to|going to|will|intend to)\b/i.test(clause)) {
+        if (single && !input.answer && activity) {
           return offerHabitChoice(candidate, activity, date, clause, statedUnit, activeHabits, matched);
         }
         return { status: "clarify", question: "Which habit did you complete? Please include its name and amount." };
       }
     }
-    if (!habit || (candidate.unit !== habit.unit &&
-      !(candidate.habitId === null && typeof candidate.unit === "string" &&
-        unitWords(habit.unit.toLowerCase()).includes(candidate.unit.toLowerCase())))) {
+    if (!habit || !unitWords(habit.unit.toLowerCase()).includes(statedUnit)) {
       return { status: "clarify", question: habit
         ? "What was the amount for " + habit.name + " in " + habit.unit + "?"
         : "Which habit and unit did you mean?" };

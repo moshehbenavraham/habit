@@ -45,18 +45,22 @@ function label(value: unknown, name: string, max: number): string {
   return trimmed;
 }
 
+export function activityEntry(value: unknown) {
+  if (typeof value !== "string" || !value.isWellFormed()) throw new InputError("Enter each activity as text.");
+  const phrase = value.trim();
+  if (phrase.length > 80) throw new InputError("Enter an activity between 1 and 80 characters.");
+  // Preserve the entered spelling. Normalize the key for comparison and deduplication.
+  return { key: label(phrase, "activity", 80).toLowerCase(), phrase };
+}
+
 function habitActivities(value: unknown) {
   if (!Array.isArray(value) || value.length > 8) throw new InputError("Enter up to eight activities.");
-  const phrases = new Map<string, string>();
+  const entries = new Map<string, ReturnType<typeof activityEntry>>();
   for (const item of value) {
-    // Preserve the entered spelling. Normalize the key for comparison and deduplication.
-    if (typeof item !== "string" || !item.isWellFormed()) throw new InputError("Enter each activity as text.");
-    const phrase = item.trim();
-    if (phrase.length > 80) throw new InputError("Enter an activity between 1 and 80 characters.");
-    const key = label(phrase, "activity", 80).toLowerCase();
-    if (!phrases.has(key)) phrases.set(key, phrase);
+    const entry = activityEntry(item);
+    if (!entries.has(entry.key)) entries.set(entry.key, entry);
   }
-  return [...phrases].map(([key, phrase]) => ({ key, phrase }));
+  return [...entries.values()];
 }
 
 type HabitRow = Omit<Habit, "activities"> & { activities: string };
@@ -258,12 +262,13 @@ export function logInserts(
 }
 
 export type SelectedActivity = { unit: string; activity: string | null };
+type SavedSubmission = { milestones: string[]; habit?: Habit };
 
 export async function writeSubmission(
   db: D1Database, ownerId: string, source: "telegram" | "dashboard", sourceKey: string,
   events: LogEvent[], now: number, requiresConsent = false, requestAt: number | null = null,
   selected?: SelectedActivity,
-): Promise<string[] | null> {
+): Promise<SavedSubmission | null> {
   if (events.length < 1 || events.length > 8) throw new InputError("Log one to eight events at a time.");
   for (const event of events) {
     if (!isLocalDate(event.date) || !isTimezone(event.timezone) ||
@@ -297,7 +302,7 @@ export async function writeSubmission(
     db.prepare("UPDATE submissions SET state = 'complete' WHERE owner_id = ? AND id = ?").bind(ownerId, id),
   ];
   if (selected?.activity) {
-    const [activity] = habitActivities([selected.activity]);
+    const activity = activityEntry(selected.activity);
     writes.push(db.prepare(`
       UPDATE habits SET activities = json_insert(activities, '$[#]', json(?))
       WHERE owner_id = ? AND id = ? AND archived_on IS NULL AND json_array_length(activities) < 8
@@ -329,19 +334,24 @@ export async function writeSubmission(
       GROUP BY habit_id, credited_on
     `).bind(ownerId, JSON.stringify(days), id, ownerId, id),
   ]);
-  if (results[0].meta.changes === 1) {
+  const inserted = results[0].meta.changes === 1;
+  // A job saved before this change may still be waiting for its confirmation.
+  const confirmedLegacy = requiresConsent && results[writes.length - 1].meta.changes === 1;
+  if (inserted || confirmedLegacy) {
+    const [habitRows, goals, logs] = results.slice(writes.length);
+    const habits = (habitRows.results as HabitRow[]).map(habitFromRow);
+    const habit = events.length === 1 ? habits.find(({ id }) => id === events[0].habitId) : undefined;
+    if (!inserted) return { milestones: [], habit };
     const { week_starts_on } = results[0].results[0] as Pick<Owner, "week_starts_on">;
-    const [habits, goals, logs] = results.slice(writes.length);
     const previous: ProgressData = {
-      habits: (habits.results as HabitRow[]).map(habitFromRow), goals: goals.results as Goal[], logs: logs.results as ProgressData["logs"],
+      habits, goals: goals.results as Goal[], logs: logs.results as ProgressData["logs"],
     };
     const added = events.map(({ habitId, date, quantityMilli }) => ({
       habit_id: habitId, credited_on: date, quantity_milli: quantityMilli,
     }));
-    return checkInMilestones(previous, added, dates, week_starts_on, localDate(now, events[0].timezone));
+    const milestones = checkInMilestones(previous, added, dates, week_starts_on, localDate(now, events[0].timezone));
+    return { milestones, habit };
   }
-  // A job saved before this change may still be waiting for its confirmation.
-  if (requiresConsent && results[writes.length - 1].meta.changes === 1) return [];
   const existing = await db.prepare(
     "SELECT 1 FROM submissions WHERE owner_id = ? AND source = ? AND source_key = ?",
   ).bind(ownerId, source, sourceKey).first();

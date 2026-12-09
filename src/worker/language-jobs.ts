@@ -6,7 +6,7 @@ import { sendTelegram } from "./bot-api.ts";
 import type { InlineKeyboard } from "./bot-api.ts";
 import { checkInMessage } from "./check-in-feedback.ts";
 import { transcribeVoice } from "./voice.ts";
-import { AFTER_DELETION, InputError, readHabits, readOwner, requireCurrentSession, validateLog, writeSubmission } from "./data.ts";
+import { activityEntry, AFTER_DELETION, InputError, readHabits, readOwner, requireCurrentSession, validateLog, writeSubmission } from "./data.ts";
 import type { LogEvent, SelectedActivity } from "./data.ts";
 import type { Env } from "./index.ts";
 import { INPUT_LIMIT, interpretLog, unitWords } from "./language-model.ts";
@@ -98,6 +98,8 @@ export async function selectHabit(
   if (!job.choice) return "no_choice";
 
   const choice = JSON.parse(job.choice) as HabitChoice;
+  const remember = typeof selection !== "string" && selection.remember;
+  if (remember && !choice.activity) return "unavailable";
   const options = (await readHabits(db, ownerId)).filter((habit) =>
     activeOn(habit, choice.date) && unitWords(habit.unit.toLowerCase()).includes(choice.unit));
   const matching = typeof selection === "string"
@@ -109,7 +111,6 @@ export async function selectHabit(
     habitId: habit.id, quantity: choice.quantityMilli / 1000, date: choice.date, timezone: job.timezone,
     occurredAt: choice.date === localDate(job.original_at, job.timezone) ? job.original_at : null,
   }, localDate(now, job.timezone));
-  const remember = typeof selection !== "string" && selection.remember;
   const selected = { unit: habit.unit, activity: remember ? choice.activity : null };
   const accepted: AcceptedChoice = { event, selected };
   const result = await db.prepare(`
@@ -138,13 +139,6 @@ async function deliverClarification(
   if (!job.interpretation) return;
   const question = record(JSON.parse(job.interpretation))?.question;
   if (typeof question !== "string") return;
-  const claimed = await db.prepare(`
-    UPDATE language_jobs SET interpretation = NULL, available_at = expires_at, attempts = attempts + 1
-    WHERE owner_id = ? AND update_id = ? AND state = 'clarify' AND available_at = ? AND interpretation IS NOT NULL
-      AND EXISTS (SELECT 1 FROM owners WHERE id = ? AND ai_logging = 1)
-  `).bind(job.owner_id, job.update_id, job.available_at, job.owner_id).run();
-  if (claimed.meta.changes !== 1) return;
-
   const started = Date.now();
   let keyboard: InlineKeyboard | undefined;
   let guidance = "Reply with /clarify " + job.update_id + " followed by your answer.";
@@ -163,6 +157,15 @@ async function deliverClarification(
       ? " Log + remember also saves “" + choice.activity + "” for that habit." : "") +
       "\nFor another habit, reply with /clarify " + job.update_id + " followed by its full name.";
   }
+  const claimed = await db.prepare(`
+    UPDATE language_jobs SET interpretation = NULL, available_at = expires_at, attempts = attempts + 1
+    WHERE owner_id = ? AND update_id = ? AND state = 'clarify' AND available_at = ? AND interpretation IS NOT NULL
+      AND expires_at > ?
+      AND EXISTS (SELECT 1 FROM owners WHERE id = ? AND ai_logging = 1
+        AND (language_jobs.uses_voice = 0 OR ai_voice = 1))
+  `).bind(job.owner_id, job.update_id, job.available_at, now + Math.max(0, Date.now() - started), job.owner_id).run();
+  if (claimed.meta.changes !== 1) return;
+
   const delivery = await notify([question, guidance, MANUAL].join("\n"), keyboard?.length ? keyboard : undefined);
   if (job.attempts + 1 >= MAX_TRIES || (delivery.status !== "limited" && delivery.status !== "failed")) return;
   const delay = delivery.status === "limited" ? delivery.retryAfter * 1000 : 60_000;
@@ -279,18 +282,18 @@ export async function processLanguage(
   const events = Array.isArray(accepted) ? accepted : [accepted.event];
   const selected = Array.isArray(accepted) ? undefined : accepted.selected;
   try {
-    const milestones = await writeSubmission(db, ownerId, "telegram", updateId, events, now, true, null, selected);
-    if (milestones) {
-      const habit = events.length === 1
-        ? (await readHabits(db, ownerId)).find(({ id }) => id === events[0].habitId) : undefined;
+    const submission = await writeSubmission(db, ownerId, "telegram", updateId, events, now, true, null, selected);
+    if (submission) {
+      const { habit, milestones } = submission;
       const [first] = events;
       const date = first.date !== localDate(now, first.timezone) ? " on " + first.date : "";
       let message = habit ? "Logged " + first.quantityMilli / 1000 + " " + habit.unit + " for " + habit.name + date + "."
         : "Logged " + events.length + (events.length === 1 ? " habit entry." : " habit entries.");
       if (selected?.activity) {
         const phrase = selected.activity;
-        const key = phrase.normalize("NFKC").toLowerCase();
-        const remembered = habit?.activities?.some((activity) => activity.normalize("NFKC").toLowerCase() === key);
+        const { key } = activityEntry(phrase);
+        const remembered = habit?.archived_on === null &&
+          habit.activities.some((activity) => activityEntry(activity).key === key);
         message += remembered ? " I’ll remember “" + phrase + "”." : " The activity phrase could not be saved.";
       }
       await notify(checkInMessage(message + " Open the Tracker to review or correct the entry.", milestones));

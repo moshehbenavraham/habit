@@ -1,5 +1,6 @@
 // Run from the release checkout with Node 24 and --env-file=.env.
 const [operation, root, expectedBot, flag, ...extra] = process.argv.slice(2);
+const WEBHOOK_UPDATES = ["message", "callback_query"];
 
 async function telegram(method, payload = {}) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -30,13 +31,13 @@ async function webhook(origin) {
       throw new Error("A valid TELEGRAM_WEBHOOK_SECRET matching the Worker is required.");
     }
     await telegram("setWebhook", {
-      url, secret_token: secret, allowed_updates: ["message", "callback_query"], drop_pending_updates: false,
+      url, secret_token: secret, allowed_updates: WEBHOOK_UPDATES, drop_pending_updates: false,
     });
     info = await telegram("getWebhookInfo");
   }
   const target = info.url === url ? "matches" : info.url ? "different" : "unset";
-  const updatesMatch = info.allowed_updates?.length === 2 &&
-    ["message", "callback_query"].every((type) => info.allowed_updates.includes(type));
+  const updatesMatch = info.allowed_updates?.length === WEBHOOK_UPDATES.length &&
+    WEBHOOK_UPDATES.every((type) => info.allowed_updates.includes(type));
   console.log(JSON.stringify({
     target, updatesMatch, pending: info.pending_update_count, lastErrorUnix: info.last_error_date ?? null,
   }));

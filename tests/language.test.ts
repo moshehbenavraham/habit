@@ -357,3 +357,39 @@ test("AI check-ins only use a shortened habit name when the activity is unique",
   assert.equal((await interpret(mixedUnits, daily.id, [daily], 40)).status, "events");
   assert.equal((await interpret("I took a 5-MIN walk.", daily.id, [daily])).status, "events");
 });
+
+test("an explicit one-word habit title takes priority over a different habit's alias", async () => {
+  const base = { unit: "minutes", active_from: "2026-12-01", archived_on: null };
+  const outdoors = { ...base, id: "outside", name: "Outdoors", activities: [] };
+  const cardio = { ...base, id: "cardio", name: "Cardio", activities: ["walk"] };
+  const walk = { ...base, id: "walk", name: "Walk", activities: [] };
+  const interpret = (text: string, activity: string, habits = [outdoors, cardio]) =>
+    interpretLog({ run: async () => ({
+      choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+        status: "events", events: [{ habitId: null, quantity: 5, unit: "minutes", date: "2026-12-07",
+          evidence: text, activity }],
+      }) } }],
+    }) } as unknown as Ai, { text, answer: null, original_at: now, timezone }, habits, now);
+
+  for (const text of ["For Outdoors, I walked for 5 minutes.", "Outdoors: I walked for 5 minutes."]) {
+    const result = await interpret(text, "walked");
+    assert.equal(result.status, "events");
+    if (result.status === "events") assert.equal(result.events[0].habitId, outdoors.id);
+  }
+  const overlongKey = "ﬃ".repeat(30);
+  const unsavable = await interpret("I did " + overlongKey + " for 5 minutes.", overlongKey, [outdoors]);
+  assert.equal(unsavable.status, "clarify");
+  if (unsavable.status === "clarify") assert.equal(unsavable.choice?.activity, null);
+
+  const ambiguous = await interpret("I took a 5-minute walk.", "walk", [walk, cardio]);
+  assert.equal(ambiguous.status, "clarify");
+  if (ambiguous.status === "clarify") assert.deepEqual(ambiguous.choice?.habitIds, [walk.id, cardio.id]);
+
+  for (const text of ["I will walk for 5 minutes.", "I’ll walk for 5 minutes tomorrow.", "Going to walk for 5 minutes."]) {
+    for (const habits of [[cardio], [outdoors]]) {
+      const future = await interpret(text, "walk", habits);
+      assert.equal(future.status, "clarify");
+      if (future.status === "clarify") assert.equal(future.choice, undefined);
+    }
+  }
+});
