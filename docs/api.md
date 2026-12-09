@@ -2,6 +2,8 @@
 
 The React Mini App uses a same-origin JSON API. The [OpenAPI specification](openapi.yaml) defines the requests, responses, and payload fields for that API and the Telegram webhook.
 
+Habit requests accept an optional list of up to eight activity phrases, each up to 80 characters. Omission preserves the stored list and an empty list clears it. Send the list read from the dashboard as expectedActivities when editing activities to detect overlapping changes. Dashboard and export habits include the list.
+
 ## Mini App authentication
 
 Send `window.Telegram.WebApp.initData` as the `X-Telegram-Init-Data` header on each `/api/*` request. The Worker verifies the original Telegram signature and the one-hour lifetime, then requires the configured owner and a private `/start` record. Send JSON objects for request bodies. Responses use `Cache-Control: no-store`. [Client implementation](../src/web/client.ts)

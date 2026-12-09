@@ -6,6 +6,7 @@ import { checkInMilestones } from "./check-in-feedback.ts";
 const MAX_QUANTITY = 1_000_000;
 
 export class InputError extends Error {}
+export class ActivitiesChangedError extends InputError {}
 export class DeletedSessionError extends Error {}
 export const REOPEN_TRACKER = "Reopen the Mini App from Telegram to continue.";
 
@@ -15,6 +16,8 @@ export interface HabitInput {
   period: unknown;
   target: unknown;
   weekdays: unknown;
+  activities?: unknown;
+  expectedActivities?: unknown;
 }
 
 export interface LogInput {
@@ -40,6 +43,24 @@ function label(value: unknown, name: string, max: number): string {
     throw new InputError(`Enter a ${name} between 1 and ${max} characters.`);
   }
   return trimmed;
+}
+
+function habitActivities(value: unknown) {
+  if (!Array.isArray(value) || value.length > 8) throw new InputError("Enter up to eight activities.");
+  const phrases = new Map<string, string>();
+  for (const item of value) {
+    // Preserve the entered spelling. Normalize the key for comparison and deduplication.
+    const phrase = typeof item === "string" ? item.trim() : item;
+    const key = label(phrase, "activity", 80).toLowerCase();
+    if (!phrases.has(key)) phrases.set(key, phrase as string);
+  }
+  return [...phrases].map(([key, phrase]) => ({ key, phrase }));
+}
+
+type HabitRow = Omit<Habit, "activities"> & { activities: string };
+
+function habitFromRow(row: HabitRow): Habit {
+  return { ...row, activities: (JSON.parse(row.activities) as { phrase: string }[]).map(({ phrase }) => phrase) };
 }
 
 export function quantityMilli(value: unknown): number {
@@ -82,12 +103,12 @@ export async function startOwner(db: D1Database, ownerId: string, chatId: string
 }
 
 export async function readHabits(db: D1Database, ownerId: string) {
-  const { results } = await habitQuery(db, ownerId).all<Habit>();
-  return results;
+  const { results } = await habitQuery(db, ownerId).all<HabitRow>();
+  return results.map(habitFromRow);
 }
 
 function habitQuery(db: D1Database, ownerId: string) {
-  return db.prepare("SELECT id, name, unit, active_from, archived_on FROM habits WHERE owner_id = ? ORDER BY name_key")
+  return db.prepare("SELECT id, name, unit, active_from, archived_on, activities FROM habits WHERE owner_id = ? ORDER BY name_key")
     .bind(ownerId);
 }
 
@@ -108,7 +129,7 @@ function trackerQueries(db: D1Database, ownerId: string, from = "0000-01-01", th
 }
 
 function trackerResults([habits, goals, logs]: D1Result[]): TrackerData {
-  return { habits: habits.results as Habit[], goals: goals.results as Goal[], logs: logs.results as HabitLog[] };
+  return { habits: (habits.results as HabitRow[]).map(habitFromRow), goals: goals.results as Goal[], logs: logs.results as HabitLog[] };
 }
 
 export async function trackerData(db: D1Database, ownerId: string, from?: string, through?: string) {
@@ -138,6 +159,9 @@ export async function saveHabit(
   const unit = label(input.unit, "unit", 24);
   const { period, weekdays } = input;
   const target = quantityMilli(input.target);
+  const activities = input.activities === undefined ? null : JSON.stringify(habitActivities(input.activities));
+  const expectedActivities = input.expectedActivities === undefined
+    ? null : JSON.stringify(habitActivities(input.expectedActivities));
   if ((period !== "day" && period !== "week") || typeof weekdays !== "number" ||
     !Number.isInteger(weekdays) || weekdays < 1 || weekdays > 127) {
     throw new InputError("Choose daily or weekly and at least one scheduled weekday.");
@@ -152,25 +176,30 @@ export async function saveHabit(
   }
   const statement = id
     ? db.prepare(`
-      UPDATE habits SET name = ?, name_key = ? WHERE owner_id = ? AND id = ? AND archived_on IS NULL AND ${AFTER_DELETION}
-    `).bind(name, nameKey, ownerId, habitId, issuedAt)
+      UPDATE habits SET name = ?, name_key = ?, activities = coalesce(?, activities)
+      WHERE owner_id = ? AND id = ? AND archived_on IS NULL AND ${AFTER_DELETION}
+        AND (? IS NULL OR activities = ?)
+    `).bind(name, nameKey, activities, ownerId, habitId, issuedAt, expectedActivities, expectedActivities)
     : db.prepare(`
-      INSERT INTO habits (id, owner_id, name, name_key, unit, active_from)
-      SELECT ?, ?, ?, ?, ?, ? WHERE ${AFTER_DELETION}
-    `).bind(habitId, ownerId, name, nameKey, unit, day, issuedAt);
+      INSERT INTO habits (id, owner_id, name, name_key, unit, active_from, activities)
+      SELECT ?, ?, ?, ?, ?, ?, coalesce(?, '[]') WHERE ${AFTER_DELETION}
+    `).bind(habitId, ownerId, name, nameKey, unit, day, activities, issuedAt);
   try {
-    const [, goal] = await db.batch([
+    const [habit, goal] = await db.batch([
       statement,
       db.prepare(`
         INSERT INTO habit_goals (owner_id, habit_id, effective_from, period, target_milli, weekdays)
         SELECT owner_id, id, ?, ?, ?, ? FROM habits
-        WHERE owner_id = ? AND id = ? AND archived_on IS NULL AND ${AFTER_DELETION}
+        WHERE owner_id = ? AND id = ? AND archived_on IS NULL AND ${AFTER_DELETION} AND changes() = 1
         ON CONFLICT (owner_id, habit_id, effective_from) DO UPDATE SET
           period = excluded.period, target_milli = excluded.target_milli, weekdays = excluded.weekdays
       `).bind(day, period, target, weekdays, ownerId, habitId, issuedAt),
     ]);
     if (goal.meta.changes !== 1) {
       await requireCurrentSession(db, issuedAt);
+      if (habit.meta.changes === 0 && id && expectedActivities !== null) {
+        throw new ActivitiesChangedError("Activities changed. Reopen the habit and review the current list before saving.");
+      }
       throw new InputError("This habit is unavailable.");
     }
   } catch (error) {
@@ -287,7 +316,7 @@ export async function writeSubmission(
     const { week_starts_on } = results[0].results[0] as Pick<Owner, "week_starts_on">;
     const [habits, goals, logs] = results.slice(writes.length);
     const previous: ProgressData = {
-      habits: habits.results as Habit[], goals: goals.results as Goal[], logs: logs.results as ProgressData["logs"],
+      habits: (habits.results as HabitRow[]).map(habitFromRow), goals: goals.results as Goal[], logs: logs.results as ProgressData["logs"],
     };
     const added = events.map(({ habitId, date, quantityMilli }) => ({
       habit_id: habitId, credited_on: date, quantity_milli: quantityMilli,

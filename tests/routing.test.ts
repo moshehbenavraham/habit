@@ -41,6 +41,43 @@ test("authentication happens before touching database bindings", async () => {
   }
 });
 
+test("habit activities survive upgrade and protect newer changes from a stale editor", async (t) => {
+  const existingId = crypto.randomUUID();
+  const now = Date.now();
+  const db = await testDatabase(t, async (legacy, filename) => {
+    if (filename !== "0007_reminder_notes.sql") return;
+    await startOwner(legacy, ownerId, ownerId);
+    await saveClockPreferences(legacy, ownerId, "Asia/Jerusalem", 1, now);
+    await legacy.prepare("INSERT INTO habits (id, owner_id, name, name_key, unit, active_from) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(existingId, ownerId, "🌿", "🌿", "minutes", "2026-12-08").run();
+  });
+  const env = { ...shell, DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token };
+  const web = (path: string, method = "GET", body?: unknown) => worker.fetch(
+    new Request("https://habit.test/api/" + path, {
+      method, headers: { "X-Telegram-Init-Data": signInitData(now) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }), env);
+  const getHabit = async (path = "dashboard") =>
+    (await (await web(path)).json() as { habits: { name: string; activities: string[] }[] }).habits[0];
+  const habit = { name: "🌿", unit: "minutes", target: 20, period: "day", weekdays: 127 };
+  assert.deepEqual((await getHabit()).activities, []);
+  const edit = (body: unknown) => web("habits/" + existingId, "PUT", body);
+  assert.equal((await edit({ ...habit, activities: [" Walk ", "ｗａｌｋ", "Hike"], expectedActivities: [] })).status, 200);
+  assert.deepEqual((await getHabit("export")).activities, ["Walk", "Hike"]);
+  assert.equal((await edit({ ...habit, name: "Clear My Head" })).status, 200);
+  assert.deepEqual((await getHabit()).activities, ["Walk", "Hike"]);
+  const stale = await edit({ ...habit, name: "Stale", target: 40, activities: [], expectedActivities: ["Walk"] });
+  assert.equal(stale.status, 409);
+  assert.match((await stale.json() as { error: string }).error, /Activities changed/);
+  assert.equal((await getHabit()).name, "Clear My Head");
+  const dashboard = await (await web("dashboard")).json() as { goals: { target_milli: number }[] };
+  assert.equal(dashboard.goals[0].target_milli, 20_000);
+  assert.equal((await edit({ ...habit, activities: [], expectedActivities: ["Walk", "Hike"] })).status, 200);
+  assert.deepEqual((await getHabit()).activities, []);
+  assert.equal((await web("data", "DELETE", { confirmation: "DELETE" })).status, 200);
+  assert.equal(await db.prepare("SELECT id FROM habits").first(), null);
+});
+
 test("Telegram and Mini App share entries, preserve ownership, and deduplicate retries", async (t) => {
   const db = await testDatabase(t);
   const env = {

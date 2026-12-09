@@ -16,6 +16,7 @@ export interface Habit {
   id: string;
   name: string;
   unit: string;
+  activities?: string[];
   active_from: string;
   archived_on: string | null;
 }

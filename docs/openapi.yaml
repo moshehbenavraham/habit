@@ -375,6 +375,8 @@ components:
               period: { $ref: '#/components/schemas/GoalPeriod' }
               target: { $ref: '#/components/schemas/Quantity' }
               weekdays: { $ref: '#/components/schemas/Weekdays' }
+              activities: { $ref: '#/components/schemas/HabitActivities' }
+              expectedActivities: { $ref: '#/components/schemas/HabitActivities' }
   responses:
     Saved:
       description: Change saved
@@ -524,15 +526,20 @@ components:
         aiLogging: { type: boolean }
         aiVoice: { type: boolean }
         aiCoaching: { type: boolean }
+    HabitActivities:
+      type: array
+      maxItems: 8
+      items: { type: string, minLength: 1, maxLength: 80 }
     Habit:
       type: object
-      required: [id, name, unit, active_from, archived_on]
+      required: [id, name, unit, active_from, archived_on, activities]
       properties:
         id: { $ref: '#/components/schemas/Identifier' }
         name: { type: string }
         unit: { type: string }
         active_from: { type: string, format: date }
         archived_on: { type: [string, 'null'], format: date }
+        activities: { $ref: '#/components/schemas/HabitActivities' }
     Goal:
       type: object
       required: [habit_id, effective_from, period, target_milli, weekdays]
