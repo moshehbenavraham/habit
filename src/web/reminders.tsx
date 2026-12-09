@@ -94,6 +94,7 @@ export function Reminders({ data, mutate }: { data: Dashboard; mutate: Mutate })
     <div className="row heading divider"><h2 id="reminder-heading">Reminders</h2>
       <button type="button" className="outline" onClick={() => setEditor((current) => current && !current.schedule ? current : {})}>+ Schedule</button>
     </div>
+    <p className="muted">Habit reminders go to your Telegram chat on scheduled habit days while the goal is still incomplete.</p>
     {data.deliveryPaused && <p className="muted">Delivery is paused by the operator.</p>}
     {!data.deliveryEnabled && <p className="muted">Send /start to the bot to re-enable delivery.</p>}
     {editor && <ScheduleForm key={editor.schedule?.id ?? "new"} data={data} schedule={editor.schedule}
@@ -124,7 +125,7 @@ export function Reminders({ data, mutate }: { data: Dashboard; mutate: Mutate })
         </div>
       </ActionForm>
     </section>)}
-    <p className="muted settings-note">Reminders use your local time and send on scheduled habit days. A skipped clock time moves to the first valid minute.
+    <p className="muted settings-note">Reminders use your local time. A skipped clock time moves to the first valid minute.
       A repeated time sends once at the first occurrence. New trackers can create up to 12 schedules. Habit reminders can arrive up to 15 minutes late.</p>
   </section>;
 }

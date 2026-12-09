@@ -112,7 +112,8 @@ function statedAmounts(evidence: string) {
     end = match.index + match[0].length;
   }
   rest += text.slice(end);
-  for (const match of rest.matchAll(/(?<![\d.\/-])(?:\d+(?:\.\d+)?|\.\d+)(?![\d.\/-])/g)) {
+  // Accept compounds such as 5-minute without taking a number from a date or range.
+  for (const match of rest.matchAll(/(?<![\d.\/-])(?:\d+(?:\.\d+)?|\.\d+)(?![\d.\/]|-(?!\p{L}))/gu)) {
     if (unsigned(match.index)) amounts.push(Number(match[0]));
   }
   for (const match of rest.matchAll(WORD_NUMBER)) {
@@ -173,22 +174,36 @@ function words(value: string) {
   return value.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 }
 
-function matchesHabit(text: string, habit: Habit) {
+function matchesHabitWord(word: string, token: string) {
+  if (token === word) return true;
+  if (!/^[a-z]+$/.test(word)) return false;
+  const stem = word.replace(/e$/, "");
+  const plural = /[^aeiou]y$/.test(word) ? word.slice(0, -1) + "ies" : word + "s";
+  const past = /[^aeiou]y$/.test(word) ? word.slice(0, -1) + "ied" : stem + "ed";
+  const doubled = /^[^aeiou]*[aeiou][^aeiouwxy]$/.test(word) ? word + word.at(-1) : null;
+  return token === plural || token === past || token === stem + "ing" ||
+    (doubled !== null && (token === doubled + "ed" || token === doubled + "ing")) ||
+    (IRREGULAR_FORMS.get(word)?.includes(token) ?? false);
+}
+
+function containsHabitName(tokens: string[], name: string[], matchesWord = matchesHabitWord) {
+  return tokens.some((_, start) => name.every((word, offset) => {
+    const token = tokens[start + offset];
+    return token !== undefined && matchesWord(word, token);
+  }));
+}
+
+function matchesHabit(text: string, habit: Habit, activeHabits: Habit[]) {
   const name = words(habit.name);
   if (!name.length) return text.includes(habit.name);
   const tokens = words(text);
-  return tokens.some((_, start) => name.every((word, offset) => {
-    const token = tokens[start + offset];
-    if (token === word) return true;
-    if (!/^[a-z]+$/.test(word)) return false;
-    const stem = word.replace(/e$/, "");
-    const plural = /[^aeiou]y$/.test(word) ? word.slice(0, -1) + "ies" : word + "s";
-    const past = /[^aeiou]y$/.test(word) ? word.slice(0, -1) + "ied" : stem + "ed";
-    const doubled = /^[^aeiou]*[aeiou][^aeiouwxy]$/.test(word) ? word + word.at(-1) : null;
-    return token === plural || token === past || token === stem + "ing" ||
-      (doubled !== null && (token === doubled + "ed" || token === doubled + "ing")) ||
-      (IRREGULAR_FORMS.get(word)?.includes(token) ?? false);
-  }));
+  if (containsHabitName(tokens, name)) return true;
+
+  const [cadence, ...activity] = name;
+  if (!activity.length || (cadence !== "daily" && cadence !== "weekly")) return false;
+  return containsHabitName(tokens, activity) && !activeHabits.some((other) =>
+    other.id !== habit.id && containsHabitName(words(other.name), activity,
+      (word, token) => matchesHabitWord(word, token) || matchesHabitWord(token, word)));
 }
 
 const AMOUNT_WORDS = new Set([...VALUES.keys(), "a", "an", "and", "point", "of", "half", "halves", "quarter", "quarters"]);
@@ -285,9 +300,10 @@ export async function interpretLog(
     }
     const unit = habit.unit.toLowerCase();
     const single = result.events.length === 1;
-    if (!matchesHabit(candidate.evidence, habit)) {
-      const date = candidate.date;
-      const identified = relevant.filter((entry) => activeOn(entry, date) && matchesHabit(input.text, entry));
+    const date = candidate.date;
+    const activeHabits = relevant.filter((entry) => activeOn(entry, date));
+    if (!matchesHabit(candidate.evidence, habit, activeHabits)) {
+      const identified = activeHabits.filter((entry) => matchesHabit(input.text, entry, activeHabits));
       const answerAmount = input.answer?.includes(candidate.evidence);
       if (identified.length !== 1 || identified[0].id !== habit.id || !amountOnly(candidate.evidence, unit) ||
         (!answerAmount && !continuedAmount(input.text, candidate.evidence))) {
