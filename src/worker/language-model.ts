@@ -113,7 +113,7 @@ function statedAmounts(evidence: string) {
   }
   rest += text.slice(end);
   // Accept compounds such as 5-minute without taking a number from a date or range.
-  for (const match of rest.matchAll(/(?<![\d.\/-])(?:\d+(?:\.\d+)?|\.\d+)(?![\d.\/]|-(?!\p{L}))/gu)) {
+  for (const match of rest.matchAll(/(?<![\d.\/-])(?:\d+(?:\.\d+)?|\.\d+)(?![\d.\/]|-(?:to|or)\b|-(?!\p{L}))/giu)) {
     if (unsigned(match.index)) amounts.push(Number(match[0]));
   }
   for (const match of rest.matchAll(WORD_NUMBER)) {
@@ -178,12 +178,21 @@ function matchesHabitWord(word: string, token: string) {
   if (token === word) return true;
   if (!/^[a-z]+$/.test(word)) return false;
   const stem = word.replace(/e$/, "");
-  const plural = /[^aeiou]y$/.test(word) ? word.slice(0, -1) + "ies" : word + "s";
+  const plural = /[^aeiou]y$/.test(word) ? word.slice(0, -1) + "ies"
+    : word + (/(?:[sxz]|ch|sh)$/.test(word) ? "es" : "s");
   const past = /[^aeiou]y$/.test(word) ? word.slice(0, -1) + "ied" : stem + "ed";
   const doubled = /^[^aeiou]*[aeiou][^aeiouwxy]$/.test(word) ? word + word.at(-1) : null;
   return token === plural || token === past || token === stem + "ing" ||
     (doubled !== null && (token === doubled + "ed" || token === doubled + "ing")) ||
     (IRREGULAR_FORMS.get(word)?.includes(token) ?? false);
+}
+
+function sameActivityWord(word: string, token: string) {
+  if (matchesHabitWord(word, token) || matchesHabitWord(token, word)) return true;
+  const stem = word.replace(/(?:ing|ed|es|s)$/, "");
+  const roots = [stem, stem + "e", stem.replace(/(.)\1$/, "$1"), word.replace(/i(?:ed|es)$/, "y")];
+  if (roots.some((root) => matchesHabitWord(root, word) && matchesHabitWord(root, token))) return true;
+  return [...IRREGULAR_FORMS].some(([root, forms]) => forms.includes(word) && matchesHabitWord(root, token));
 }
 
 function containsHabitName(tokens: string[], name: string[], matchesWord = matchesHabitWord) {
@@ -202,8 +211,7 @@ function matchesHabit(text: string, habit: Habit, activeHabits: Habit[]) {
   const [cadence, ...activity] = name;
   if (!activity.length || (cadence !== "daily" && cadence !== "weekly")) return false;
   return containsHabitName(tokens, activity) && !activeHabits.some((other) =>
-    other.id !== habit.id && containsHabitName(words(other.name), activity,
-      (word, token) => matchesHabitWord(word, token) || matchesHabitWord(token, word)));
+    other.id !== habit.id && containsHabitName(words(other.name), activity, sameActivityWord));
 }
 
 const AMOUNT_WORDS = new Set([...VALUES.keys(), "a", "an", "and", "point", "of", "half", "halves", "quarter", "quarters"]);
