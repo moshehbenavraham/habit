@@ -122,7 +122,7 @@ function HabitForm({ habit, goal, close, mutate }: {
     <label>Name<input name="name" required maxLength={80} defaultValue={habit?.name} /></label>
     <label>Unit<input name="unit" required maxLength={24} defaultValue={habit?.unit}
       readOnly={!!habit} placeholder="minutes, km, or check-ins" /></label>
-    <label>What counts? <span className="muted">(optional)</span>
+    <label><span>What counts? <span className="muted">(optional)</span></span>
       <textarea name="activities" rows={2} defaultValue={previousActivities.join("\n")}
         aria-describedby="habit-activities-help" placeholder="Walk" />
     </label>
