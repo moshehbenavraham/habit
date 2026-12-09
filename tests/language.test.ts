@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Habit } from "../src/domain/habits.ts";
 import type { DeliveryResult } from "../src/worker/bot-api.ts";
 import { saveHabit, startOwner, trackerData, writeSubmission } from "../src/worker/data.ts";
 import {
@@ -316,4 +317,30 @@ test("AI check-in evidence accepts common irregular past-tense habit names", asy
   assert.deepEqual(results.flatMap((result) => result.status === "events"
     ? result.events.map(({ habitId, quantityMilli }) => [habitId, quantityMilli]) : []),
   examples.map(([name, , , quantity]) => [name, quantity * 1000]));
+});
+
+test("AI check-ins only use a shortened habit name when the activity is unique", async () => {
+  const base = { unit: "minutes", active_from: "2026-12-01", archived_on: null };
+  const daily = { ...base, id: "daily", name: "Daily Walk" };
+  const weekly = { ...base, id: "weekly", name: "Weekly Walk" };
+  const evening = { ...base, id: "evening", name: "Evening Walk" };
+  const reading = { ...base, id: "read", name: "Read" };
+  const interpret = (text: string, habitId: string, habits: Habit[], quantity = 5) =>
+    interpretLog({ run: async () => ({
+      choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+        status: "events", events: [{ habitId, quantity, unit: "minutes", date: "2026-12-07", evidence: text }],
+      }) } }],
+    }) } as unknown as Ai, { text, answer: null, original_at: now, timezone }, habits, now);
+
+  const walk = "I took a five minute walk.";
+  assert.equal((await interpret(walk, daily.id, [daily, reading])).status, "events");
+  assert.equal((await interpret(walk, daily.id, [daily, weekly])).status, "clarify");
+  assert.equal((await interpret(walk, daily.id, [daily, evening])).status, "clarify");
+  assert.equal((await interpret("I went walking for five minutes.", daily.id,
+    [{ ...daily, name: "Daily Walking" }, weekly])).status, "clarify");
+  assert.equal((await interpret(walk, daily.id, [daily, { ...weekly, active_from: "2026-12-08" }])).status, "events");
+  assert.equal((await interpret("I did my daily walk for 5 minutes.", daily.id, [daily, weekly])).status, "events");
+  assert.equal((await interpret("I read for five minutes.", daily.id, [daily, reading])).status, "clarify");
+  assert.equal((await interpret("I took a 5-minute walk.", daily.id, [daily, reading], 10)).status, "clarify");
+  assert.equal((await interpret("I walked for 5-10 minutes.", daily.id, [daily])).status, "clarify");
 });

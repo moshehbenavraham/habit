@@ -48,7 +48,7 @@ test("a voice receipt records the same event as typed input and purges its audio
   await startOwner(db, ownerId, ownerId);
   await saveClockPreferences(db, ownerId, timezone, 1, now);
   const walk = await saveHabit(db, ownerId, "2026-12-01", {
-    name: "Walk", unit: "minutes", target: 20, period: "day", weekdays: 127,
+    name: "Daily Walk", unit: "minutes", target: 5, period: "day", weekdays: 127,
   });
   await languageConsent(db, ownerId, true);
   assert.equal(await queueLanguage(db, ownerId, "70", null, timezone, now, now, "voice-1"), false);
@@ -63,9 +63,9 @@ test("a voice receipt records the same event as typed input and purges its audio
   });
   let extraHabit: string | undefined;
   let voiceCalls = 0;
-  let transcript = "Yesterday I walked twenty minutes.";
-  let evidence = ["walked twenty minutes"];
-  let quantity = 20;
+  let transcript = "Yesterday I took a five-minute walk.";
+  let evidence = ["I took a five-minute walk"];
+  let quantity = 5;
   const env = { DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token, AI: {
     run: async (model: string, input: { messages?: { content: string }[]; audio?: string }, options?: { signal: AbortSignal }) => {
       assert.ok(options?.signal instanceof AbortSignal);
@@ -94,23 +94,27 @@ test("a voice receipt records the same event as typed input and purges its audio
   const readVoice: typeof transcribeVoice = (ai, key, fileId, consent, _request, signal) =>
     transcribeVoice(ai, key, fileId, consent, transport, signal);
   await processLanguage(env, ownerId, "70", now, deliver, readVoice);
-  await queueLanguage(db, ownerId, "71", "Yesterday I walked twenty minutes.", timezone, now, now);
+  transcript = "Yesterday I took a 5-minute walk.";
+  evidence = ["I took a 5-minute walk"];
+  await queueLanguage(db, ownerId, "71", transcript, timezone, now, now);
   await processLanguage(env, ownerId, "71", now, deliver, readVoice);
   assert.equal(voiceCalls, 1);
   assert.match(messages[0], /^✅ Logged 1 habit entry/);
-  assert.match(messages[0], /🏆 Walk complete for 2026-12-06/);
+  assert.match(messages[0], /🏆 Daily Walk complete for 2026-12-06/);
   assert.match(messages[0], /🎉 You did it!/);
   assert.match(messages[1], /^✅ Logged 1 habit entry/);
   assert.doesNotMatch(messages[1], /🏆|🎉/u);
   const { logs } = await trackerData(db, ownerId);
   assert.equal(logs.length, 2);
-  assert.ok(logs.every((log) => log.habit_id === walk && log.quantity_milli === 20_000 && log.credited_on === "2026-12-06"));
+  assert.ok(logs.every((log) => log.habit_id === walk && log.quantity_milli === 5000 && log.credited_on === "2026-12-06"));
   const entry = await db.prepare(
     "SELECT text, voice_file_id, answer, interpretation FROM language_jobs WHERE owner_id = ? AND update_id = '70'",
   ).bind(ownerId).first();
   assert.deepEqual(entry, { text: null, voice_file_id: null, answer: null, interpretation: null });
 
+  transcript = "Yesterday I walked twenty minutes.";
   evidence = ["walked twenty minutes", "twenty minutes"];
+  quantity = 20;
   await queueLanguage(db, ownerId, "75", transcript, timezone, now, now);
   await queueLanguage(db, ownerId, "76", null, timezone, now, now, "voice-5");
   await processLanguage(env, ownerId, "75", now, deliver, readVoice);
