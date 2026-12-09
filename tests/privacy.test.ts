@@ -48,7 +48,7 @@ test("export is owner-only and confirmed deletion stops queued work and removes 
   const habitId = await saveHabit(db, ownerId, "2026-12-07", {
     name: "Walk", unit: "minutes", target: 20, period: "day", weekdays: 127,
   });
-  const habit = { id: habitId, name: "Walk", unit: "minutes", active_from: "2026-12-07", archived_on: null };
+  const habit = { id: habitId, name: "Walk", unit: "minutes", active_from: "2026-12-07", archived_on: null, activities: [] };
   const event = validateLog([habit], { habitId, quantity: 12, date: "2026-12-07", timezone, occurredAt: due }, "2026-12-07");
   await writeSubmission(db, ownerId, "telegram", "manual-1", [event], due);
   await languageConsent(db, ownerId, true, true);

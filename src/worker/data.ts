@@ -50,10 +50,9 @@ function habitActivities(value: unknown) {
   const phrases = new Map<string, string>();
   for (const item of value) {
     // Preserve the entered spelling. Normalize the key for comparison and deduplication.
-    if (typeof item !== "string" || item.trim().length > 80) {
-      throw new InputError("Enter an activity between 1 and 80 characters.");
-    }
+    if (typeof item !== "string" || !item.isWellFormed()) throw new InputError("Enter each activity as text.");
     const phrase = item.trim();
+    if (phrase.length > 80) throw new InputError("Enter an activity between 1 and 80 characters.");
     const key = label(phrase, "activity", 80).toLowerCase();
     if (!phrases.has(key)) phrases.set(key, phrase);
   }
@@ -165,6 +164,9 @@ export async function saveHabit(
   const activities = input.activities === undefined ? null : JSON.stringify(habitActivities(input.activities));
   const expectedActivities = input.expectedActivities === undefined
     ? null : JSON.stringify(habitActivities(input.expectedActivities));
+  if (id && activities !== null && expectedActivities === null) {
+    throw new InputError("Include the previous activity list when changing activities.");
+  }
   if ((period !== "day" && period !== "week") || typeof weekdays !== "number" ||
     !Number.isInteger(weekdays) || weekdays < 1 || weekdays > 127) {
     throw new InputError("Choose daily or weekly and at least one scheduled weekday.");
@@ -201,7 +203,7 @@ export async function saveHabit(
     if (goal.meta.changes !== 1) {
       await requireCurrentSession(db, issuedAt);
       if (habit.meta.changes === 0 && id && expectedActivities !== null) {
-        throw new ActivitiesChangedError("Activities changed. Reopen the habit and review the current list before saving.");
+        throw new ActivitiesChangedError("Activities changed. Copy any edits you want to keep, then cancel and reopen the habit.");
       }
       throw new InputError("This habit is unavailable.");
     }

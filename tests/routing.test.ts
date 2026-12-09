@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { CheckInSaved } from "../src/domain/habits.ts";
+import { localDate } from "../src/domain/calendar.ts";
+import { progressOn } from "../src/domain/habits.ts";
+import type { CheckInSaved, TrackerData } from "../src/domain/habits.ts";
 import worker from "../src/worker/index.ts";
 import { dashboardApi } from "../src/worker/api.ts";
 import { archiveHabit, saveHabit, startOwner } from "../src/worker/data.ts";
@@ -43,13 +45,24 @@ test("authentication happens before touching database bindings", async () => {
 
 test("habit activities survive upgrade and protect newer changes from a stale editor", async (t) => {
   const existingId = crypto.randomUUID();
+  const submissionId = crypto.randomUUID();
   const now = Date.now();
+  const timezone = "Asia/Jerusalem";
+  const today = localDate(now, timezone);
   const db = await testDatabase(t, async (legacy, filename) => {
     if (filename !== "0007_reminder_notes.sql") return;
     await startOwner(legacy, ownerId, ownerId);
-    await saveClockPreferences(legacy, ownerId, "Asia/Jerusalem", 1, now);
-    await legacy.prepare("INSERT INTO habits (id, owner_id, name, name_key, unit, active_from) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(existingId, ownerId, "🌿", "🌿", "minutes", "2026-12-08").run();
+    await saveClockPreferences(legacy, ownerId, timezone, 1, now);
+    await legacy.batch([
+      legacy.prepare("INSERT INTO habits (id, owner_id, name, name_key, unit, active_from) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(existingId, ownerId, "🌿", "🌿", "minutes", today),
+      legacy.prepare("INSERT INTO habit_goals VALUES (?, ?, ?, 'day', 20000, 127)")
+        .bind(ownerId, existingId, today),
+      legacy.prepare("INSERT INTO submissions VALUES (?, ?, 'telegram', 'legacy-entry', 'complete', '[]', ?)")
+        .bind(submissionId, ownerId, now),
+      legacy.prepare("INSERT INTO habit_logs VALUES (?, ?, ?, ?, 0, 5000, ?, ?, ?)")
+        .bind(crypto.randomUUID(), ownerId, existingId, submissionId, today, timezone, now),
+    ]);
   });
   const env = { ...shell, DB: db, TELEGRAM_OWNER_ID: ownerId, TELEGRAM_BOT_TOKEN: token };
   const web = (path: string, method = "GET", body?: unknown) => worker.fetch(
@@ -57,23 +70,50 @@ test("habit activities survive upgrade and protect newer changes from a stale ed
       method, headers: { "X-Telegram-Init-Data": signInitData(now) },
       body: body === undefined ? undefined : JSON.stringify(body),
     }), env);
-  const getHabit = async (path = "dashboard") =>
-    (await (await web(path)).json() as { habits: { name: string; activities: string[] }[] }).habits[0];
+  const data = async (path = "dashboard") => {
+    const response = await web(path);
+    assert.equal(response.status, 200);
+    return await response.json() as TrackerData;
+  };
+  const getHabit = async (id = existingId, path = "dashboard") => (await data(path)).habits.find((habit) => habit.id === id)!;
   const habit = { name: "🌿", unit: "minutes", target: 20, period: "day", weekdays: 127 };
   assert.deepEqual((await getHabit()).activities, []);
-  const edit = (body: unknown) => web("habits/" + existingId, "PUT", body);
+  assert.equal(progressOn(await data(), today, 1)[0].total, 5_000);
+  const edit = (body: unknown, id = existingId) => web("habits/" + id, "PUT", body);
   assert.equal((await edit({ ...habit, activities: [" Walk ", "ｗａｌｋ", "Hike"], expectedActivities: [] })).status, 200);
-  assert.deepEqual((await getHabit("export")).activities, ["Walk", "Hike"]);
+  assert.deepEqual((await getHabit(existingId, "export")).activities, ["Walk", "Hike"]);
   assert.equal((await edit({ ...habit, name: "Clear My Head" })).status, 200);
   assert.deepEqual((await getHabit()).activities, ["Walk", "Hike"]);
+
+  const blind = await edit({ ...habit, name: "Blind", target: 40, activities: [] });
+  assert.equal(blind.status, 400);
   const stale = await edit({ ...habit, name: "Stale", target: 40, activities: [], expectedActivities: ["Walk"] });
   assert.equal(stale.status, 409);
-  assert.match((await stale.json() as { error: string }).error, /Activities changed/);
+  assert.equal((await stale.json() as { code: string }).code, "activities_changed");
   assert.equal((await getHabit()).name, "Clear My Head");
-  const dashboard = await (await web("dashboard")).json() as { goals: { target_milli: number }[] };
-  assert.equal(dashboard.goals[0].target_milli, 20_000);
+  assert.equal((await data()).goals[0].target_milli, 20_000);
   assert.equal((await edit({ ...habit, activities: [], expectedActivities: ["Walk", "Hike"] })).status, 200);
   assert.deepEqual((await getHabit()).activities, []);
+
+  for (const activities of [[5], Array(9).fill("walk"), ["a".repeat(81)], ["\uD800"], ["e\u0301".repeat(41)]]) {
+    assert.equal((await web("habits", "POST", { ...habit, name: "Invalid", activities })).status, 400);
+  }
+  const created = await web("habits", "POST", { ...habit, name: "Cardio", activities: ["Jog"] });
+  assert.equal(created.status, 201);
+  const { id } = await created.json() as { id: string };
+  const cardio = { ...habit, name: "Cardio" };
+  assert.equal((await edit({ ...cardio, activities: ["jog"], expectedActivities: ["Jog"] }, id)).status, 200);
+  assert.deepEqual((await getHabit(id)).activities, ["jog"]);
+  const competing = [
+    { ...cardio, activities: ["jog", "Run"], target: 15, expectedActivities: ["jog"] },
+    { ...cardio, activities: ["Swim"], target: 25, expectedActivities: ["jog"] },
+  ];
+  const results = await Promise.all(competing.map((change) => edit(change, id)));
+  assert.deepEqual(results.map((response) => response.status).sort(), [200, 409]);
+  const winner = competing[results.findIndex((response) => response.status === 200)];
+  assert.deepEqual((await getHabit(id)).activities, winner.activities);
+  assert.equal((await data()).goals.find((goal) => goal.habit_id === id)?.target_milli, winner.target * 1000);
+
   assert.equal((await web("data", "DELETE", { confirmation: "DELETE" })).status, 200);
   assert.equal(await db.prepare("SELECT id FROM habits").first(), null);
 });
