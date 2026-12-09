@@ -338,9 +338,12 @@ test("AI check-ins only use a shortened habit name when the activity is unique",
   assert.equal((await interpret(walk, daily.id, [daily, evening])).status, "clarify");
   assert.equal((await interpret("I went walking for five minutes.", daily.id,
     [{ ...daily, name: "Daily Walking" }, weekly])).status, "clarify");
+  assert.equal((await interpret("I went walking for five minutes.", daily.id,
+    [{ ...daily, name: "Daily Walking" }, { ...weekly, name: "Evening Walks" }])).status, "clarify");
   assert.equal((await interpret(walk, daily.id, [daily, { ...weekly, active_from: "2026-12-08" }])).status, "events");
   assert.equal((await interpret("I did my daily walk for 5 minutes.", daily.id, [daily, weekly])).status, "events");
   assert.equal((await interpret("I read for five minutes.", daily.id, [daily, reading])).status, "clarify");
   assert.equal((await interpret("I took a 5-minute walk.", daily.id, [daily, reading], 10)).status, "clarify");
   assert.equal((await interpret("I walked for 5-10 minutes.", daily.id, [daily])).status, "clarify");
+  assert.equal((await interpret("I took a 5-to-10-minute walk.", daily.id, [daily])).status, "clarify");
 });
