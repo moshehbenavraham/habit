@@ -11,9 +11,9 @@
 
 ## Review and handoff
 
-- PR #24 targets main with the walk recognition fix and 49 passing tests. It is the base of the implementation stack.
-- PR #25 stacks on #24 and adds migration 0008, the Mini App field, the dashboard/export contract and compare-and-save protection for stale activity edits.
-- The Telegram choices branch stacks on #25. It adds shared matching, migration 0009, callback selection, learning and recovery. Continue from this document on that branch.
+- PR #24 targets main with the walk recognition fix and 49 passing tests. It is the base of the implementation stack. [Walk check-in fix](https://github.com/moshehbenavraham/habit/pull/24)
+- PR #25 stacks on #24 and adds migration 0008, the Mini App field, the dashboard/export contract and compare-and-save protection for stale activity edits. [Activity editor](https://github.com/moshehbenavraham/habit/pull/25)
+- PR #26 stacks on #25. It adds shared matching, migration 0009, callback selection, learning and recovery. Continue from this document on `branch/habit-telegram-choices`. [Telegram habit choices](https://github.com/moshehbenavraham/habit/pull/26)
 - Local verification passed type checks, all 52 tests, a fresh D1 migration through 0009 and the Worker deployment dry run. The local 390-pixel Chromium check saved and reopened activity phrases and reflected a History correction in Today. The Telegram tests used synthetic voice and callback updates. The release walkthrough below is the remaining production acceptance check.
 
 ## Starting point
