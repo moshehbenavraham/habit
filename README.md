@@ -11,7 +11,7 @@
 
 # Habit
 
-**A private habit tracker for one person, built around Telegram.** Log an activity in chat, see your progress in the Mini App, and get a nudge when a scheduled habit is still due. Habit works with a standard Telegram account and is designed for Cloudflare’s free tier.
+**A private, secure, full-stack habit tracker for one person, built around Telegram, powered by Cloudflare.  Designed to run end-to-end completely FREE.** Log an activity in chat, see your progress in the Mini App, and get a nudge when a scheduled habit is still due. Habit works with a standard (free) Telegram account and is designed for Cloudflare’s free tier.
 
 [Use Habit](#use-habit-in-telegram) · [Architecture](#how-it-works) · [Privacy](#privacy-and-ai) · [Develop locally](#local-development) · [Deploy](#deployment)
 
